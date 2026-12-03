@@ -1,0 +1,9 @@
+node_modules
+.git
+.env
+.bun-cache
+storage
+test-results
+playwright-report
+**/dist
+packages/database/generated

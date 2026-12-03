@@ -1,0 +1,1 @@
+ALTER TABLE "GameSession" ADD COLUMN "purpose" TEXT NOT NULL DEFAULT 'game';

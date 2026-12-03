@@ -1,0 +1,660 @@
+# GAMEHUB — ADDITIONAL GAME MODULES AND REQUIREMENTS
+
+Extend the GameHub centralized game system with the following game modules.
+
+Retain all existing architecture, system requirements, database design, player management, local media storage, and projection functionality.
+
+The system must remain:
+
+- No login or authentication.
+- Administrator-controlled.
+- Single public projection screen.
+- Local-first and offline-capable.
+- Reusable for future events.
+- Fully configurable questions, answers, players, teams, timers, and scoring.
+
+## 1. Updated Centralized Game Library
+
+The complete game library must include:
+
+1. Family Feud
+2. Pinoy Henyo
+3. Name the Tune — Movie and TV Soundtracks
+4. Guess the Voice — Celebrity and Personality Edition
+5. Guess the Song Title
+6. Sing It and Guess the Title
+7. Guess the Movie
+8. Question and Answer — Flip Card Challenge
+
+Each game must have its own configuration, gameplay mechanics, host controller, projection interface, animations, and sound effects while sharing the centralized game engine.
+
+---
+
+## 2. Name the Tune — Movie and TV Soundtracks
+
+### Game Description
+
+Players must identify a movie, television series, superhero theme, or television commercial by listening to its main soundtrack, theme music, or instrumental audio.
+
+### Sample Content
+
+- Star Wars
+- Harry Potter
+- Superman
+- Game of Thrones
+- Mission: Impossible
+- Jurassic Park
+- The Avengers
+- Titanic
+- Disney movie themes
+- Filipino television commercial jingles
+- International television commercial jingles
+
+These are editable sample question entries. The administrator will upload the corresponding audio files locally.
+
+### Question Configuration
+
+- Soundtrack name
+- Movie, television series, or commercial title
+- Category
+- Audio file
+- Start and end timestamps
+- Playback duration
+- Correct answer
+- Alternative accepted answers
+- Optional clue
+- Reveal image or movie poster
+- Difficulty
+- Points
+- Custom timer
+
+### Game Flow
+
+1. Select a player or team.
+2. Display the question number.
+3. Play the selected soundtrack.
+4. Start the countdown timer.
+5. Allow the player to answer verbally.
+6. Administrator validates the answer.
+7. Reveal the correct title and associated image.
+8. Award points.
+9. Proceed to the next soundtrack.
+
+### Administrator Controls
+
+- Play, pause, stop, and replay soundtrack.
+- Adjust playback volume.
+- Select playback duration.
+- Start, pause, reset, or extend timer.
+- Show clue.
+- Mark correct or incorrect.
+- Reveal soundtrack title.
+- Reveal movie or television title.
+- Award or deduct points.
+- Skip question.
+- Select next player or team.
+
+### Projection Display
+
+- Cinematic game title
+- Animated audio waveform
+- Large countdown timer
+- Current player or team
+- Team scores
+- Hidden answer
+- Animated correct answer reveal
+- Movie poster or reveal image
+- Correct and incorrect sound effects
+
+Use a cinematic black, gold, and blue visual theme.
+
+---
+
+## 3. Guess the Voice — Celebrity and Personality Edition
+
+### Game Description
+
+Players must identify a celebrity, actor, comedian, news anchor, political personality, or fictional character by listening to a voice recording or impersonation.
+
+Support both original recordings and clearly labeled impersonation recordings uploaded by the administrator.
+
+### Sample Personalities
+
+- Erap — Joseph Estrada
+- FPJ — Fernando Poe Jr.
+- Mike Enriquez — GMA news anchor
+- Babalu
+- Donald Trump
+- Ferdinand Marcos Sr.
+- Fidel V. Ramos
+- Dolphy
+
+### Additional Categories
+
+- Filipino celebrities
+- Filipino comedians
+- News anchors
+- Political personalities
+- International celebrities
+- Cartoon characters
+- Anime characters
+- Movie characters
+- Voice actors
+- Celebrity impersonations
+
+### Question Configuration
+
+- Personality name
+- Display name
+- Alternative accepted names
+- Category
+- Voice recording
+- Optional video recording
+- Reveal picture
+- Optional clue
+- Difficulty
+- Playback duration
+- Timer
+- Points
+
+### Game Flow
+
+1. Display the active player or team.
+2. Play a voice clip without revealing the person's identity.
+3. Start the timer.
+4. Player verbally guesses the personality.
+5. Administrator validates the answer.
+6. Reveal the personality's name and picture.
+7. Award points.
+8. Proceed to the next personality.
+
+### Administrator Controls
+
+- Play, pause, stop, and replay voice recording.
+- Select audio segment.
+- Show clues.
+- Control timer.
+- Mark correct or incorrect.
+- Reveal personality name.
+- Reveal personality picture.
+- Award or deduct points.
+- Select next question.
+
+### Projection Display
+
+- Large mystery silhouette
+- Animated microphone or audio waveform
+- Question number
+- Timer
+- Team or player score
+- Mystery personality reveal animation
+- Personality name and picture
+
+Do not display original media filenames or answer-related metadata before the reveal.
+
+Use a mysterious dark purple, blue, and neon visual theme.
+
+---
+
+## 4. Guess the Song Title
+
+### Game Description
+
+Players must identify a song by listening to a short portion of its original recording, instrumental, introduction, or chorus.
+
+### Sample Songs
+
+- Spaghetti Pababa
+- Beer
+- If I Ain't Got You
+- So Sick
+- Pantropiko
+- Bang Bang
+
+Allow the administrator to specify the correct artist and recording version because some song titles may have multiple versions.
+
+### Song Categories
+
+- OPM
+- Filipino novelty songs
+- Pop
+- Rock
+- R&B
+- 1980s
+- 1990s
+- 2000s
+- 2010s
+- 2020s
+- Christmas songs
+- International songs
+- Trending songs
+
+### Question Configuration
+
+- Song title
+- Artist
+- Album, optional
+- Release year, optional
+- Category
+- Audio file
+- Start timestamp
+- End timestamp
+- Playback duration
+- Alternative accepted titles
+- Reveal image
+- Timer
+- Points
+
+### Game Flow
+
+1. Select a participating player or team.
+2. Play a short song clip.
+3. Start the countdown.
+4. Player guesses the song title verbally.
+5. Administrator validates the answer.
+6. Reveal the song title and artist.
+7. Award points.
+8. Proceed to the next song.
+
+### Configurable Game Modes
+
+- Guess the song title.
+- Guess the artist.
+- Guess both the title and artist.
+- Guess the song introduction.
+- Guess the instrumental.
+- Guess the song from a short audio clip.
+
+### Administrator Controls
+
+- Play song.
+- Pause song.
+- Replay song.
+- Stop playback.
+- Configure playback timestamps.
+- Adjust volume.
+- Show clue.
+- Reveal title.
+- Reveal artist.
+- Mark correct or incorrect.
+- Award points.
+- Control timer.
+
+### Projection Display
+
+- Animated music visualizer
+- Vinyl record or music-themed animation
+- Countdown timer
+- Question number
+- Team scores
+- Mystery song card
+- Song title reveal
+- Artist reveal
+- Optional album artwork
+
+Use an energetic neon pink, purple, and blue music theme.
+
+---
+
+## 5. Sing It and Guess the Title
+
+### Game Description
+
+A player must sing or hum a selected song while their teammate or another participating team attempts to guess the song title.
+
+The administrator controls player selection, song selection, answer validation, timer, and scoring.
+
+### Sample Songs
+
+- Dancing Queen
+- Breathless
+- Thinking Out Loud
+- You
+
+### Supported Game Modes
+
+#### Mode A — Sing and Guess
+
+The administrator privately provides the song title to the singer. The singer performs the song without explicitly saying its title, while the other players attempt to identify it.
+
+#### Mode B — Hum and Guess
+
+The selected player must hum the melody without using lyrics or saying the song title.
+
+#### Mode C — Instrumental Challenge
+
+The system plays a locally stored instrumental track while the selected player sings along. Other players must guess the song title.
+
+#### Mode D — Continue Singing
+
+The system plays a short audio clip and stops at a configured timestamp. The player must continue singing. The administrator manually validates the performance and song title according to the selected rules.
+
+### Question Configuration
+
+- Song title
+- Artist
+- Category
+- Optional instrumental file
+- Optional reference audio
+- Playback timestamps
+- Singing instructions
+- Difficulty
+- Timer
+- Points
+- Reveal image
+
+### Game Flow
+
+1. Select a singer.
+2. Select the guessing player or team.
+3. Randomly select a song.
+4. Privately show the song title to the singer through the administrator.
+5. Display the singer's name on the projector.
+6. Start the countdown timer.
+7. Singer performs the song.
+8. Other players guess the title.
+9. Administrator validates the answer.
+10. Reveal the song title publicly.
+11. Award points.
+12. Select the next singer.
+
+### Administrator Controls
+
+- Randomly select singer.
+- Manually select singer.
+- Randomly select song.
+- Show private song title.
+- Select guessing team.
+- Choose game mode.
+- Play instrumental.
+- Pause or stop instrumental.
+- Start, pause, reset, or extend timer.
+- Mark correct or incorrect.
+- Pass to another song.
+- Reveal song title.
+- Award points.
+
+### Projection Display
+
+- Game title
+- Selected singer's name
+- Guessing player or team
+- Animated microphone
+- Singing instructions
+- Countdown timer
+- Music-themed animation
+- Hidden song title
+- Correct answer reveal
+- Scoreboard
+- Celebration animation
+
+Do not show the song title on the projection screen before the administrator reveals it.
+
+Use a colorful karaoke-stage theme with neon lights, spotlights, and microphone animations.
+
+Microphone recording, automatic singing recognition, and automatic pitch scoring are not required.
+
+---
+
+## 6. Question and Answer — Flip Card Challenge
+
+### Game Description
+
+An interactive question-and-answer game using animated cards. The administrator selects a numbered card to reveal a question. Players answer verbally, and the administrator flips the card again to reveal the correct answer.
+
+Support individual and team-based competition.
+
+### Question Categories
+
+- General knowledge
+- Filipino culture
+- Christmas trivia
+- Company trivia
+- Movies
+- Music
+- Celebrities
+- History
+- Science
+- Technology
+- Food
+- Sports
+- Riddles
+- Funny questions
+- Custom categories
+
+### Question Configuration
+
+- Question text
+- Correct answer
+- Alternative accepted answers
+- Category
+- Difficulty
+- Points
+- Timer
+- Optional clue
+- Optional question image
+- Optional answer image
+- Optional audio
+- Optional video
+- Card number
+
+### Card States
+
+Each card must support:
+
+- Unopened
+- Selected
+- Question revealed
+- Timer running
+- Answer revealed
+- Correct
+- Incorrect
+- Skipped
+- Completed
+
+### Game Modes
+
+#### Mode A — Numbered Mystery Cards
+
+Display a grid of numbered cards. Players choose a number, and the administrator opens the corresponding card.
+
+#### Mode B — Category Challenge
+
+Display cards grouped by question category.
+
+#### Mode C — Difficulty Challenge
+
+Display cards with different difficulty levels and point values.
+
+#### Mode D — Random Question
+
+Automatically select an unused question from the configured question pack.
+
+### Game Flow
+
+1. Display available mystery cards.
+2. Select a player or team.
+3. Player verbally chooses a card number.
+4. Administrator selects the card.
+5. Animate the card flipping to reveal the question.
+6. Start the timer.
+7. Player answers verbally.
+8. Administrator validates the answer.
+9. Flip or transition the card to reveal the correct answer.
+10. Award points.
+11. Mark the card as completed.
+12. Return to the card selection board.
+
+### Administrator Controls
+
+- Configure number of cards.
+- Select grid layout.
+- Select question pack.
+- Randomize cards.
+- Open selected card.
+- Reveal question.
+- Reveal answer.
+- Show clue.
+- Start, pause, reset, or extend timer.
+- Mark correct or incorrect.
+- Award or deduct points.
+- Return to card board.
+- Skip question.
+- Undo last action.
+- Reset card board.
+
+### Projection Display
+
+- Game title
+- Animated grid of numbered cards
+- Configurable card layout
+- Category indicators
+- Point values, optional
+- Large question card
+- 3D card-flip animation
+- Countdown timer
+- Correct answer reveal
+- Completed card indicators
+- Team scores
+- Winner announcement
+
+Support configurable card layouts such as:
+
+- 2 × 3
+- 3 × 3
+- 3 × 4
+- 4 × 4
+- 4 × 5
+- Custom grid
+
+Ensure cards remain readable on a widescreen projection display.
+
+Prevent completed cards from being selected again unless the administrator explicitly resets them.
+
+Use smooth CSS or Motion-based 3D card-flip animations.
+
+---
+
+## 7. Shared Game Configuration
+
+All additional games must integrate with the existing centralized configuration system.
+
+Support:
+
+- Individual and team mode
+- Permanent player masterlist
+- Manual player selection
+- Random player selection
+- Player exclusion
+- Custom team names and colors
+- Random team generation
+- Custom timers
+- Per-question timer overrides
+- Custom number of rounds
+- Custom points
+- Incorrect answer penalties
+- Question packs
+- Random question selection
+- Sequential question selection
+- Prevent repeated questions
+- Manual answer validation
+- Manual answer reveal
+- Sound effects
+- Background music
+- Projection themes
+- Winner animations
+- Game history
+- Session recovery
+
+## 8. Updated Default Game Settings
+
+Use the following editable initial settings:
+
+| Game | Default Timer | Questions/Rounds | Default Scoring |
+|---|---:|---:|---|
+| Family Feud | 30 seconds | 5 rounds | Survey points |
+| Pinoy Henyo | 120 seconds | 5 rounds | 10 points |
+| Name the Tune | 20 seconds | 10 questions | 10 points |
+| Guess the Voice | 20 seconds | 10 questions | 10 points |
+| Guess the Song Title | 15 seconds | 10 questions | 10 points |
+| Sing It and Guess the Title | 60 seconds | 10 rounds | 10 points |
+| Guess the Movie | 30 seconds | 10 questions | 10 points |
+| Flip Card Challenge | 30 seconds | 12 cards | Configurable per card |
+
+All settings must be editable and saved permanently in the database.
+
+## 9. Updated Game Module Structure
+
+Update the game registry, frontend, backend, database seed data, routes, and tests to include:
+
+```text
+games/
+├── family-feud/
+├── pinoy-henyo/
+├── name-the-tune/
+├── guess-the-voice/
+├── guess-the-song/
+├── sing-it-guess-it/
+├── guess-the-movie/
+└── flip-card-challenge/
+```
+
+Each module must contain its own game logic, configuration schema, controller interface, projection interface, and tests.
+
+Reuse the existing Guess the Song and Voice Actor implementations where applicable rather than creating duplicate modules.
+
+Reuse the centralized timer, score engine, local media library, question bank, player management, and Socket.IO services.
+
+## 10. Media Library Integration
+
+Update the media library categories to include:
+
+- Movie soundtracks
+- Television series soundtracks
+- Commercial jingles
+- Original songs
+- Instrumental songs
+- Karaoke tracks
+- Celebrity voice recordings
+- Voice impersonations
+- Movie clips
+- Celebrity pictures
+- Movie posters
+- Question images
+- Answer images
+- Game sound effects
+- Background music
+
+All uploaded files must be stored locally.
+
+Support using the same media asset across multiple questions and game modules.
+
+Do not automatically download copyrighted recordings, movies, songs, or images. Create editable sample question entries and allow the administrator to upload media they have permission to use.
+
+Clearly indicate when a question is missing its required media.
+
+## 11. Implementation Instructions
+
+Update the existing GameHub implementation plan and documentation to include all eight game modules.
+
+Implement these as actual playable games, not static UI demonstrations.
+
+Ensure that:
+
+- Every administrator control works.
+- Questions and answers are stored in PostgreSQL.
+- Local media playback functions correctly.
+- Every game supports customizable timers.
+- Players can be reused across games.
+- Excluded players cannot be randomly selected.
+- Scores are saved correctly.
+- The projection display synchronizes in real time.
+- Hidden answers remain private until intentionally revealed.
+- Every game can operate without internet access.
+- The system remains expandable for future games.
+
+Test every game individually and test the administrator and projection interfaces together.
+
+Update the game library, dashboard statistics, question management, database seed data, implementation checklist, and final acceptance criteria.
+
+Continue implementing the complete GameHub system without adding authentication or login functionality.

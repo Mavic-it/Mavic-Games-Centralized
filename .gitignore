@@ -1,0 +1,12 @@
+node_modules/
+.env
+dist/
+**/dist/
+packages/database/generated/
+storage/**
+!storage/.gitkeep
+test-results/
+playwright-report/
+*.log
+
+.bun-cache/

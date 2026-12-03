@@ -1,0 +1,216 @@
+generator client {
+  provider = "prisma-client"
+  output = "../generated"
+}
+datasource db {
+  provider = "postgresql"
+}
+model Department {
+  id String @id @default(uuid())
+  name String @unique
+  players Player[]
+}
+model Player {
+  id String @id @default(uuid())
+  firstName String
+  lastName String
+  displayName String
+  departmentId String?
+  department Department? @relation(fields:[departmentId], references:[id])
+  pictureId String?
+  notes String @default("")
+  archived Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  teamMembers TeamMember[]
+  eventPlayers EventPlayer[]
+  sessionPlayers SessionPlayer[]
+  @@index([displayName])
+}
+model Team {
+  id String @id @default(uuid())
+  name String
+  color String @default("#8b5cf6")
+  logoId String?
+  members TeamMember[]
+  createdAt DateTime @default(now())
+}
+model TeamMember {
+  teamId String
+  playerId String
+  team Team @relation(fields:[teamId],references:[id],onDelete:Cascade)
+  player Player @relation(fields:[playerId],references:[id])
+  @@id([teamId,playerId])
+}
+model Event {
+  id String @id @default(uuid())
+  name String
+  description String @default("")
+  date DateTime
+  venue String @default("")
+  theme String @default("classic")
+  logoId String?
+  status String @default("planned")
+  players EventPlayer[]
+  lineup EventGame[]
+  sessions GameSession[]
+  createdAt DateTime @default(now())
+}
+model EventPlayer {
+  eventId String
+  playerId String
+  excluded Boolean @default(false)
+  event Event @relation(fields:[eventId],references:[id],onDelete:Cascade)
+  player Player @relation(fields:[playerId],references:[id])
+  @@id([eventId,playerId])
+}
+model EventGame {
+  id String @id @default(uuid())
+  eventId String
+  gameId String
+  position Int
+  eventPoints Int @default(10)
+  event Event @relation(fields:[eventId],references:[id],onDelete:Cascade)
+  game Game @relation(fields:[gameId],references:[id])
+  @@unique([eventId,position])
+}
+model Game {
+  id String @id
+  title String
+  settings Json
+  questions Question[]
+  lineup EventGame[]
+  sessions GameSession[]
+}
+model Category {
+  id String @id @default(uuid())
+  name String @unique
+  questions Question[]
+}
+model Question {
+  id String @id @default(uuid())
+  gameId String
+  game Game @relation(fields:[gameId],references:[id])
+  text String
+  categoryId String?
+  category Category? @relation(fields:[categoryId],references:[id])
+  difficulty String @default("medium")
+  clue String @default("")
+  explanation String @default("")
+  points Int @default(10)
+  timer Int?
+  metadata Json @default("{}")
+  archived Boolean @default(false)
+  answers Answer[]
+  media QuestionMedia[]
+  packs QuestionPackItem[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([gameId,archived])
+}
+model Answer {
+  id String @id @default(uuid())
+  questionId String
+  text String
+  alternatives String[]
+  rank Int @default(1)
+  points Int @default(10)
+  question Question @relation(fields:[questionId],references:[id],onDelete:Cascade)
+  @@unique([questionId,rank])
+}
+model QuestionPack {
+  id String @id @default(uuid())
+  name String
+  description String @default("")
+  items QuestionPackItem[]
+}
+model QuestionPackItem {
+  packId String
+  questionId String
+  position Int
+  pack QuestionPack @relation(fields:[packId],references:[id],onDelete:Cascade)
+  question Question @relation(fields:[questionId],references:[id],onDelete:Cascade)
+  @@id([packId,questionId])
+}
+model MediaAsset {
+  id String @id @default(uuid())
+  name String
+  filename String @unique
+  mime String
+  size Int
+  checksum String @unique
+  category String
+  tags String[]
+  volume Float @default(0.8)
+  start Float @default(0)
+  end Float?
+  archived Boolean @default(false)
+  questions QuestionMedia[]
+  createdAt DateTime @default(now())
+}
+model QuestionMedia {
+  questionId String
+  mediaId String
+  role String @default("question")
+  question Question @relation(fields:[questionId],references:[id],onDelete:Cascade)
+  media MediaAsset @relation(fields:[mediaId],references:[id])
+  @@id([questionId,mediaId,role])
+}
+model GameSession {
+  id String @id @default(uuid())
+  gameId String
+  eventId String?
+  game Game @relation(fields:[gameId],references:[id])
+  event Event? @relation(fields:[eventId],references:[id])
+  status String @default("ready")
+  purpose String @default("game")
+  version Int @default(0)
+  config Json
+  state Json
+  players SessionPlayer[]
+  scores ScoreTransaction[]
+  commands SessionCommand[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  completedAt DateTime?
+  @@index([status,createdAt])
+}
+model SessionPlayer {
+  sessionId String
+  playerId String
+  displayName String
+  excluded Boolean @default(false)
+  teamId String?
+  session GameSession @relation(fields:[sessionId],references:[id],onDelete:Cascade)
+  player Player @relation(fields:[playerId],references:[id])
+  @@id([sessionId,playerId])
+}
+model SessionCommand {
+  id String @id
+  sessionId String
+  type String
+  payload Json
+  createdAt DateTime @default(now())
+  session GameSession @relation(fields:[sessionId],references:[id],onDelete:Cascade)
+  @@index([sessionId])
+}
+model ScoreTransaction {
+  id String @id @default(uuid())
+  commandId String @unique
+  sessionId String
+  targetId String
+  delta Int
+  reason String
+  createdAt DateTime @default(now())
+  session GameSession @relation(fields:[sessionId],references:[id],onDelete:Cascade)
+}
+model SystemSetting {
+  key String @id
+  value Json
+}
+model ActivityLog {
+  id String @id @default(uuid())
+  action String
+  detail Json
+  createdAt DateTime @default(now())
+}
