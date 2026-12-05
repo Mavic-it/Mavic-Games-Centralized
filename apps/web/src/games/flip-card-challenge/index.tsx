@@ -1,5 +1,6 @@
 import { Eye } from "lucide-react";
-import { definition } from "../../../../../packages/shared/src/games/flip-card-challenge";
+import { useState } from "react";
+import { ConfirmationDialog } from "../../components/confirmation-dialog";
 import { Button } from "../../components/ui/button";
 import type { GameHostProps } from "../shared";
 import { MysteryStage, type GameProjectionProps } from "../shared";
@@ -14,10 +15,10 @@ export function HostControls({
   busy,
   ended,
 }: GameHostProps) {
+  const [reset, setReset] = useState(false);
   return (
     <>
-      <div className="note">{definition.rules}</div>
-      <>
+      <section className="host-game-controls">
         <div className="section-heading">
           <h3>Card board</h3>
           {control("Show board", "board", Eye)}
@@ -25,7 +26,7 @@ export function HostControls({
         <div
           className="host-card-grid"
           style={{
-            gridTemplateColumns: `repeat(${s.config.columns},1fr)`,
+            gridTemplateColumns: `repeat(${s.config.columns}, minmax(0, 1fr))`,
           }}
         >
           {s.questions.map((q, i) => (
@@ -41,19 +42,22 @@ export function HostControls({
             </button>
           ))}
         </div>
-        <Button
-          variant="ghost"
-          disabled={ended}
-          onClick={() => {
-            if (
-              confirm("Reset all card completion states? Scores are preserved.")
-            )
-              command("reset-board");
-          }}
-        >
+        <Button variant="ghost" disabled={ended} onClick={() => setReset(true)}>
           Reset card board
         </Button>
-      </>
+      </section>
+      {reset && (
+        <ConfirmationDialog
+          title="Reset card board?"
+          description="Reset all card completion states? Scores are preserved."
+          confirmLabel="Reset board"
+          onClose={() => setReset(false)}
+          onConfirm={async () => {
+            await command("reset-board");
+            return true;
+          }}
+        />
+      )}
     </>
   );
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { gameSoundFields } from "./event-audio";
 export const gameIds = [
   "family-feud",
   "pinoy-henyo",
@@ -36,6 +37,18 @@ export const configSchema = z.object({
   eventLogoId: z.string().nullable().default(null),
   expirationAction: z.enum(["manual", "pause", "reveal"]).default("manual"),
   preventRepeat: z.boolean().default(true),
+  effectsVolume: z.number().min(0).max(1).default(0.8),
+  ...gameSoundFields,
+  feedbackOverlays: z.boolean().default(true),
+  feedbackDuration: z.number().min(0.5).max(5).default(1.5),
+  lyricsPoints: z.number().int().min(0).max(10000).default(10),
+  titlePoints: z.number().int().min(0).max(10000).default(5),
+  allowSteal: z.boolean().default(true),
+  roundMultipliers: z
+    .array(z.number().int().min(1).max(10))
+    .max(100)
+    .default([]),
+  henyoShowWord: z.boolean().default(true),
 });
 export type GameConfig = z.infer<typeof configSchema>;
 export const registry: Record<
@@ -124,14 +137,14 @@ export const registry: Record<
       "sing-it-guess-it",
       "Sing It & Guess the Title",
       "Your team takes the stage",
-      "Sing, hum or keep the song going. Let your team guess.",
+      "Continue the missing lyrics when the music stops.",
       "Performance",
       "radio",
       "#f6a674",
       60,
       10,
       false,
-      ["sing", "hum", "instrumental", "continue-singing"],
+      ["lyrics", "lyrics-and-title"],
     ],
     [
       "guess-the-movie",
@@ -195,6 +208,7 @@ export const playerSchema = z.object({
   lastName: z.string().trim().min(1).max(80),
   displayName: z.string().trim().min(1).max(150),
   departmentId: z.string().nullable().optional(),
+  branchId: z.string().nullable().optional(),
   notes: z.string().max(2000).default(""),
   pictureId: z.string().nullable().optional(),
   archived: z.boolean().default(false),
@@ -219,6 +233,14 @@ export const questionSchema = z.object({
       mode: z.string().max(80).optional(),
       start: z.number().min(0).max(86400).optional(),
       end: z.number().min(0).max(86400).optional(),
+      songTitle: z.string().trim().max(1000).optional(),
+      lyricsBefore: z.string().trim().max(5000).optional(),
+      fullLyrics: z.string().max(20000).optional(),
+      stopTime: z.number().min(0).max(86400).optional(),
+      continuationTime: z.number().min(0).max(86400).optional(),
+      answerTimeLimit: z.number().int().min(0).max(7200).optional(),
+      sourceType: z.enum(["movie", "tv", "commercial", "other"]).optional(),
+      roundMultiplier: z.number().int().min(1).max(10).optional(),
     })
     .catchall(z.unknown())
     .refine((v) => v.end === undefined || v.end > (v.start ?? 0), {
@@ -313,6 +335,18 @@ export const commandSchema = z.object({
     "picker-team",
     "picker-accept",
     "picker-reset",
+    "media-replay",
+    "media-cutoff",
+    "song-continue",
+    "lyrics-correct",
+    "lyrics-incorrect",
+    "title-correct",
+    "title-incorrect",
+    "reveal-lyrics",
+    "henyo-roles",
+    "henyo-word",
+    "henyo-response",
+    "henyo-next-player",
   ]),
   value: z
     .union([
@@ -384,7 +418,25 @@ export interface SessionState {
   };
   clue: boolean;
   singer: string;
-  cue?: { kind: string; at: number };
+  cue?: {
+    kind: string;
+    at: number;
+    id?: string;
+    feedback?: boolean;
+    points?: number;
+  };
+  performance?: {
+    stage: "listening" | "answering" | "continuation";
+    lyricsOutcome?: string;
+    titleOutcome?: string;
+    targetId?: string;
+  };
+  henyo?: {
+    guesserId: string;
+    responderId: string;
+    wordVisible: boolean;
+    response?: string;
+  };
   picker: {
     revealAt?: number;
     pool: { id: string; name: string }[];

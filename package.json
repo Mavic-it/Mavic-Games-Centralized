@@ -17,6 +17,7 @@
     "format": "prettier --write apps packages tests docs",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:isolated": "bun scripts/test-isolated.mjs",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "tsx packages/database/seed.ts",

@@ -7,6 +7,14 @@ test("host resource screens render without runtime errors", async ({
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1440, height: 1080 });
   const routes = [
+    "/home",
+    "/resources",
+    "/resources?tab=packs",
+    "/resources?tab=media",
+    "/results",
+    "/results?tab=leaderboard",
+    "/results?tab=participation",
+    "/settings",
     "/dashboard",
     "/games",
     "/players",
@@ -35,7 +43,7 @@ test("host resource screens render without runtime errors", async ({
   expect(errors).toEqual([]);
   mkdirSync("docs/screenshots", { recursive: true });
   await page.goto("/dashboard");
-  await expect(page.getByText("Registered players")).toBeVisible();
+  await expect(page.getByText("Total players")).toBeVisible();
   await expect(page.locator(".game-card").last()).toHaveCSS("opacity", "1");
   await page.screenshot({
     path: "docs/screenshots/dashboard.png",
@@ -43,7 +51,7 @@ test("host resource screens render without runtime errors", async ({
   });
   await page.goto("/games");
   await expect(
-    page.getByRole("heading", { name: "The game library" }),
+    page.getByRole("heading", { name: "Games", exact: true }),
   ).toBeVisible();
   await expect(page.locator(".game-card").last()).toHaveCSS("opacity", "1");
   await page.screenshot({
@@ -53,7 +61,7 @@ test("host resource screens render without runtime errors", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/dashboard");
   await expect(
-    page.getByRole("heading", { name: "Good times start here." }),
+    page.getByRole("heading", { name: "Ready to play?" }),
   ).toBeVisible();
   expect(
     await page.evaluate(
@@ -71,8 +79,14 @@ test("random picker shares a saved result with projection", async ({
   context,
 }) => {
   await page.goto("/player-picker");
-  await page.getByRole("button", { name: "Select all", exact: true }).click();
-  await page.getByRole("button", { name: "Pick players", exact: true }).click();
+  const picker = page.getByRole("dialog", {
+    name: "Pick players",
+    exact: true,
+  });
+  await picker.getByRole("button", { name: "Select all", exact: true }).click();
+  await picker
+    .getByRole("button", { name: "Pick players", exact: true })
+    .click();
   await expect(page.locator(".picked-name")).toHaveCount(1);
   const name = await page.locator(".picked-name").textContent();
   const href = await page

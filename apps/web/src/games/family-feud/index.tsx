@@ -1,6 +1,5 @@
 import {
   Check,
-  Eye,
   Flag,
   Minus,
   Play,
@@ -9,7 +8,6 @@ import {
   X,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { definition } from "../../../../../packages/shared/src/games/family-feud";
 import { Badge, Field } from "../../components/common";
 import type { GameHostProps, GameProjectionProps } from "../shared";
 export function Projection({ state: s }: GameProjectionProps) {
@@ -45,61 +43,136 @@ export function Projection({ state: s }: GameProjectionProps) {
   );
 }
 
-export function HostControls({ state: s, control, command }: GameHostProps) {
+export function HostControls({
+  state: s,
+  control,
+  command,
+  busy,
+}: GameHostProps) {
   return (
     <>
-      <div className="note">{definition.rules}</div>
       <div className="feud-controls">
-        <Field label="Round multiplier">
-          <select
-            value={s.config.multiplier}
-            disabled={!!s.tiles.length || s.roundAwarded}
-            onChange={(e) => command("multiplier", +e.target.value)}
-          >
-            {[1, 2, 3].map((v) => (
-              <option key={v} value={v}>
-                {v}x points
-              </option>
-            ))}
-          </select>
-        </Field>
+        <div className="feud-round-stats">
+          <div>
+            <small>Round bank</small>
+            <strong>
+              {s.bank}
+              <span> points</span>
+            </strong>
+          </div>
+          <div>
+            <small>
+              Strikes · {s.strikes} / {s.config.maxStrikes}
+            </small>
+            <strong className="strike-display">
+              {"✕ ".repeat(s.strikes) || "No strikes"}
+            </strong>
+          </div>
+          <Field label="Round multiplier">
+            <select
+              value={s.config.multiplier}
+              disabled={busy || !!s.tiles.length || s.roundAwarded}
+              onChange={(e) => command("multiplier", +e.target.value)}
+            >
+              {[1, 2, 3].map((v) => (
+                <option key={v} value={v}>
+                  {v}x points
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <div className="section-heading">
-          <h3>Round bank: {s.bank} points</h3>
-          <Badge>Phase: {s.phase}</Badge>
+          <h3>Round controls</h3>
+          <Badge>{s.phase.replaceAll("-", " ")}</Badge>
         </div>
-        <div className="strike-display">
-          {"✕ ".repeat(s.strikes) || "No strikes"}
+        <div
+          className={`feud-phase-group ${s.phase === "face-off" ? "current" : ""}`}
+        >
+          <div>
+            <span>1</span>
+            <h3>Face-off</h3>
+          </div>
+          <div className="actions wrap">
+            {control(
+              "Play",
+              "play",
+              Play,
+              undefined,
+              "outline",
+              s.roundAwarded,
+            )}
+            {control(
+              "Pass",
+              "pass",
+              SkipForward,
+              undefined,
+              "outline",
+              s.roundAwarded,
+            )}
+            {control(
+              "Remove strike",
+              "remove-strike",
+              Minus,
+              undefined,
+              "ghost",
+              !s.strikes || s.roundAwarded,
+            )}
+          </div>
         </div>
-        <div className="actions wrap">
-          {control("Play", "play", Play)}
-          {control("Pass", "pass", SkipForward)}
-          {control("Remove strike", "remove-strike", Minus)}
-          {control("Start steal", "steal", Shuffle)}
-          {control(
-            "Steal correct",
-            "steal-success",
-            Check,
-            undefined,
-            "outline",
-            s.phase !== "steal",
-          )}
-          {control(
-            "Steal failed",
-            "steal-fail",
-            X,
-            undefined,
-            "outline",
-            s.phase !== "steal",
-          )}
-          {control("Reveal all (no points)", "reveal-all", Eye)}
-          {control(
-            "Award round bank",
-            "award-round",
-            Flag,
-            undefined,
-            "default",
-            s.roundAwarded,
-          )}
+        {s.config.allowSteal !== false && (
+          <div
+            className={`feud-phase-group ${s.phase === "steal" ? "current" : ""}`}
+          >
+            <div>
+              <span>2</span>
+              <h3>Steal opportunity</h3>
+            </div>
+            <div className="actions wrap">
+              {control(
+                "Start steal",
+                "steal",
+                Shuffle,
+                undefined,
+                "outline",
+                s.roundAwarded,
+              )}
+              {control(
+                "Steal correct",
+                "steal-success",
+                Check,
+                undefined,
+                "outline",
+                s.phase !== "steal" || s.roundAwarded,
+              )}
+              {control(
+                "Steal failed",
+                "steal-fail",
+                X,
+                undefined,
+                "outline",
+                s.phase !== "steal" || s.roundAwarded,
+              )}
+            </div>
+          </div>
+        )}
+        <div
+          className={`feud-phase-group ${s.phase === "award" ? "current" : ""}`}
+        >
+          <div>
+            <span>3</span>
+            <h3>{s.roundAwarded ? "Round awarded" : "Award & continue"}</h3>
+          </div>
+          <div className="actions wrap">
+            {control(
+              "Award round bank",
+              "award-round",
+              Flag,
+              undefined,
+              "default",
+              s.roundAwarded,
+            )}
+          </div>
         </div>
       </div>
     </>

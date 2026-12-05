@@ -1,4 +1,3 @@
-import { definition } from "../../../../../packages/shared/src/games/name-the-tune";
 import type { GameHostProps } from "../shared";
 import { MysteryStage, type GameProjectionProps } from "../shared";
 export function Projection({ state, sessionId }: GameProjectionProps) {
@@ -6,9 +5,5 @@ export function Projection({ state, sessionId }: GameProjectionProps) {
 }
 
 export function HostControls(_props: GameHostProps) {
-  return (
-    <>
-      <div className="note">{definition.rules}</div>
-    </>
-  );
+  return null;
 }

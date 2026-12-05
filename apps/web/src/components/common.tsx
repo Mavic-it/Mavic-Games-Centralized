@@ -1,4 +1,11 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useId,
+  useRef,
+  type ReactNode,
+} from "react";
 import { X, Search, AlertCircle, LoaderCircle } from "lucide-react";
 import { Button } from "./ui/button";
 export function PageTitle({
@@ -6,17 +13,19 @@ export function PageTitle({
   title,
   description,
   children,
+  level = 1,
 }: {
   eyebrow?: string;
   title: string;
   description?: string;
   children?: ReactNode;
+  level?: 1 | 2;
 }) {
   return (
     <div className="page-heading">
       <div>
         {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-        <h1>{title}</h1>
+        {level === 1 ? <h1>{title}</h1> : <h2>{title}</h2>}
         {description && <p>{description}</p>}
       </div>
       <div className="actions">{children}</div>
@@ -85,17 +94,42 @@ export function Modal({
   children,
   onClose,
   wide = false,
+  className = "",
+  footer,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  className?: string;
+  footer?: ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    panel.current?.focus();
+    const background: {
+      element: HTMLElement;
+      inert: boolean;
+      ariaHidden: string | null;
+    }[] = [];
+    let current = panel.current?.parentElement;
+    while (current && current !== document.body) {
+      for (const sibling of current.parentElement?.children ?? []) {
+        if (sibling !== current && sibling instanceof HTMLElement) {
+          background.push({
+            element: sibling,
+            inert: sibling.inert,
+            ariaHidden: sibling.getAttribute("aria-hidden"),
+          });
+          sibling.inert = true;
+          sibling.setAttribute("aria-hidden", "true");
+        }
+      }
+      current = current.parentElement;
+    }
     (
       panel.current?.querySelector<HTMLElement>(
         "[autofocus],input,select,textarea,button",
@@ -103,6 +137,11 @@ export function Modal({
     )?.focus();
     return () => {
       document.body.style.overflow = oldOverflow;
+      for (const { element, inert, ariaHidden } of background) {
+        element.inert = inert;
+        if (ariaHidden === null) element.removeAttribute("aria-hidden");
+        else element.setAttribute("aria-hidden", ariaHidden);
+      }
       previous?.focus();
     };
   }, []);
@@ -114,10 +153,13 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`modal ${wide ? "wide" : ""}`}
+        className={`modal ${wide ? "wide" : ""} ${className}`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onClose();
+          }
           if (e.key === "Tab") {
             const items = Array.from(
               panel.current?.querySelectorAll<HTMLElement>(
@@ -147,8 +189,46 @@ export function Modal({
             <X size={20} />
           </Button>
         </header>
-        {children}
+        <div className="modal-content">{children}</div>
+        {footer !== null && (
+          <footer className="modal-fixed-footer">
+            {footer ?? <ModalActions onCancel={onClose} cancelLabel="Close" />}
+          </footer>
+        )}
       </section>
+    </div>
+  );
+}
+export function ModalActions({
+  onCancel,
+  form,
+  submitLabel,
+  busy = false,
+  disabled = false,
+  cancelLabel = "Cancel",
+}: {
+  onCancel: () => void;
+  form?: string;
+  submitLabel?: string;
+  busy?: boolean;
+  disabled?: boolean;
+  cancelLabel?: string;
+}) {
+  return (
+    <div className="modal-actions">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={busy}
+        onClick={onCancel}
+      >
+        {cancelLabel}
+      </Button>
+      {submitLabel && (
+        <Button type="submit" form={form} disabled={busy || disabled}>
+          {busy ? "Saving…" : submitLabel}
+        </Button>
+      )}
     </div>
   );
 }
@@ -161,12 +241,31 @@ export function Field({
   children: ReactNode;
   hint?: string;
 }) {
+  const generatedId = useId();
+  const control =
+    isValidElement<{ id?: string; "aria-describedby"?: string }>(children) &&
+    typeof children.type === "string" &&
+    ["input", "select", "textarea"].includes(children.type)
+      ? children
+      : null;
+  const controlId = control?.props.id ?? generatedId;
   return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
+    <div className="field">
+      {control ? (
+        <label htmlFor={controlId}>{label}</label>
+      ) : (
+        <span>{label}</span>
+      )}
+      {control
+        ? cloneElement(control, {
+            id: controlId,
+            "aria-describedby": hint
+              ? `${generatedId}-hint`
+              : control.props["aria-describedby"],
+          })
+        : children}
+      {hint && <small id={`${generatedId}-hint`}>{hint}</small>}
+    </div>
   );
 }
 export function Badge({

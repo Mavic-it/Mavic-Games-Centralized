@@ -1,40 +1,47 @@
 import { Film, HardDrive, Music, Pencil, Trash2, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   Badge,
   Empty,
   ErrorBox,
   Field,
+  Loading,
   Modal,
+  ModalActions,
   PageTitle,
   SearchBox,
 } from "../components/common";
 import { Button } from "../components/ui/button";
+import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { act, api, bytes, send, useData, useUI } from "../lib";
 export function Media() {
-  const { data: media, error } = useData("/media");
+  const { data: media, error, isLoading } = useData("/media");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [preview, setPreview] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
+  const [pending, setPending] = useState<any>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const categories = [
-    "movie-soundtracks",
-    "tv-soundtracks",
-    "commercial-jingles",
-    "original-songs",
-    "instrumentals",
-    "karaoke",
-    "celebrity-voices",
-    "impersonations",
-    "movie-clips",
-    "celebrity-pictures",
-    "movie-posters",
-    "question-images",
-    "answer-images",
-    "sound-effects",
-    "backgrounds",
+    ...new Set([
+      "movie-soundtracks",
+      "tv-soundtracks",
+      "commercial-jingles",
+      "original-songs",
+      "instrumentals",
+      "karaoke",
+      "celebrity-voices",
+      "impersonations",
+      "movie-clips",
+      "celebrity-pictures",
+      "movie-posters",
+      "question-images",
+      "answer-images",
+      "sound-effects",
+      "backgrounds",
+      ...(media?.map((m: any) => m.category) ?? []),
+    ]),
   ];
   const [uploadCategory, setUploadCategory] = useState("original-songs");
   const upload = (files: FileList | null) => {
@@ -51,10 +58,16 @@ export function Media() {
       setProgress(null);
       if (xhr.status >= 200 && xhr.status < 300)
         act(async () => {}, "Local media uploaded");
-      else
-        useUI
-          .getState()
-          .notify(JSON.parse(xhr.responseText).error ?? "Upload failed");
+      else {
+        let message = "Upload failed. Please try again.";
+        try {
+          message = JSON.parse(xhr.responseText).error ?? message;
+        } catch {
+          /* Server may return a non-JSON error. */
+        }
+        useUI.getState().notify(message);
+      }
+      if (fileRef.current) fileRef.current.value = "";
     };
     xhr.onerror = () => {
       setProgress(null);
@@ -64,16 +77,15 @@ export function Media() {
   };
   return (
     <>
-      <PageTitle
-        eyebrow="LOCALLY STORED. READY TO PLAY."
-        title="Media library"
-        description="Your soundtracks, mystery voices, movie moments and reveal images."
-      >
+      <PageTitle level={2} title="Media">
         <Badge>
           <HardDrive size={14} />
           {bytes(media?.reduce((n: number, m: any) => n + m.size, 0) ?? 0)} used
         </Badge>
-        <Button onClick={() => fileRef.current?.click()}>
+        <Button
+          disabled={progress !== null}
+          onClick={() => fileRef.current?.click()}
+        >
           <Upload size={16} /> Upload media
         </Button>
         <input
@@ -87,12 +99,6 @@ export function Media() {
       </PageTitle>
       <div
         className="upload-zone"
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") fileRef.current?.click();
-        }}
-        onClick={() => fileRef.current?.click()}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -103,12 +109,9 @@ export function Media() {
         <h3>
           {progress !== null
             ? `Uploading… ${progress}%`
-            : "Drop a little magic here"}
+            : "Drop media files here"}
         </h3>
-        <p>
-          Drag files here or click to browse · MP3, WAV, OGG, MP4, WebM, JPG,
-          PNG, WebP
-        </p>
+        <p>MP3, WAV, OGG, MP4, WebM, JPG, PNG, WebP</p>
         {progress !== null && <progress max="100" value={progress} />}
       </div>
       <div className="toolbar">
@@ -140,7 +143,9 @@ export function Media() {
           </select>
         </label>
       </div>
-      {error ? (
+      {isLoading ? (
+        <Loading />
+      ) : error ? (
         <ErrorBox error={error} />
       ) : !media?.length ? (
         <Empty
@@ -195,16 +200,7 @@ export function Media() {
                       variant="ghost"
                       size="icon"
                       aria-label="Delete unused media"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            "Permanently delete this unused local media file?",
-                          )
-                        )
-                          act(() =>
-                            api(`/media/${m.id}`, { method: "DELETE" }),
-                          );
-                      }}
+                      onClick={() => setPending(m)}
                     >
                       <Trash2 size={15} />
                     </Button>
@@ -255,17 +251,49 @@ export function Media() {
         </Modal>
       )}
       {edit && <MediaEditor media={edit} onClose={() => setEdit(null)} />}
+      {pending && (
+        <ConfirmationDialog
+          title="Delete media?"
+          description={`Permanently delete ${pending.name}? Only unused local files can be deleted.`}
+          destructive
+          confirmLabel="Delete media"
+          onClose={() => setPending(null)}
+          onConfirm={() =>
+            act(
+              () => api(`/media/${pending.id}`, { method: "DELETE" }),
+              "Media deleted",
+            )
+          }
+        />
+      )}
     </>
   );
 }
 
 function MediaEditor({ media, onClose }: { media: any; onClose: () => void }) {
+  const formId = useId();
+  const [busy, setBusy] = useState(false);
   const [m, setM] = useState({ ...media, tags: media.tags.join(", ") });
   return (
-    <Modal title="Media settings" onClose={onClose}>
+    <Modal
+      title="Media settings"
+      onClose={onClose}
+      className="media-settings-modal"
+      footer={
+        <ModalActions
+          onCancel={onClose}
+          form={formId}
+          submitLabel="Save media settings"
+          busy={busy}
+        />
+      }
+    >
       <form
+        id={formId}
+        className="compact-form-grid"
         onSubmit={async (e) => {
           e.preventDefault();
+          setBusy(true);
           if (
             await act(() =>
               send(
@@ -287,6 +315,7 @@ function MediaEditor({ media, onClose }: { media: any; onClose: () => void }) {
             )
           )
             onClose();
+          setBusy(false);
         }}
       >
         {["name", "category", "tags", "start", "end", "volume"].map((k) => (
@@ -318,9 +347,6 @@ function MediaEditor({ media, onClose }: { media: any; onClose: () => void }) {
           />
           Archive media
         </label>
-        <div className="modal-footer">
-          <Button>Save media settings</Button>
-        </div>
       </form>
     </Modal>
   );

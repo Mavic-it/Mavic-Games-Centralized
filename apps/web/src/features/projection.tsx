@@ -1,5 +1,4 @@
-import { Howl } from "howler";
-import { Maximize, Pause, Volume2, VolumeX } from "lucide-react";
+import { Maximize, Pause } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -9,6 +8,10 @@ import { ErrorBox } from "../components/common";
 import { PickerReveal } from "../components/picker-reveal";
 import { projectionRegistry } from "../games";
 import { Timer, useSession } from "./session-hooks";
+import {
+  GameFeedbackOverlay,
+  useGameFeedback,
+} from "../components/game-feedback-overlay";
 export function Projection() {
   const { sessionId } = useParams();
   const { data, error, connected, reportMediaReady } = useSession(
@@ -16,136 +19,54 @@ export function Projection() {
     "display",
   );
   const s = data as PublicState | null;
-  const [enabled, setEnabled] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const { feedback } = useGameFeedback({
+    cue: s?.cue,
+    sessionId,
+    options: {
+      feedbackOverlays: s?.feedbackOverlays ?? true,
+      feedbackDuration: s?.feedbackDuration ?? 1.5,
+    },
+  });
   const [playbackError, setPlaybackError] = useState("");
-  const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const musicRef = useRef<HTMLAudioElement | null>(null);
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const offset = useRef(0);
   useEffect(() => {
     if (s) offset.current = s.serverNow - Date.now();
   }, [s]);
-  const tone = useRef<Howl | null>(null);
-  useEffect(() => {
-    tone.current = new Howl({ src: ["/sounds/chime.wav"], volume: 0.3 });
-    return () => {
-      tone.current?.unload();
-    };
-  }, []);
-
-  const played = useRef("");
-  const warning = useRef("");
-  const sounds = useRef<Record<string, Howl>>({});
-  useEffect(() => {
-    sounds.current = {
-      correct: new Howl({ src: ["/sounds/chime.wav"], volume: 0.4 }),
-      incorrect: new Howl({ src: ["/sounds/buzzer.wav"], volume: 0.3 }),
-      applause: new Howl({ src: ["/sounds/celebration.wav"], volume: 0.4 }),
-    };
-    return () =>
-      Object.values(sounds.current).forEach((sound) => sound.unload());
-  }, []);
-  useEffect(() => {
-    const cue = s?.cue;
-    if (cue?.kind === "stop") {
-      Object.values(sounds.current).forEach((sound) => sound.stop());
-      tone.current?.stop();
-      return;
-    }
-    if (!cue || !enabled || !s?.sound || s.media.muted || muted) return;
-    const key = cue.kind + cue.at;
-    if (played.current !== key && Date.now() + offset.current - cue.at < 3000) {
-      sounds.current[cue.kind]?.play();
-      played.current = key;
-    }
-  }, [s?.cue, enabled, s?.sound, s?.media.muted, muted]);
-  useEffect(() => {
-    if (!s?.timer.deadline || !enabled || !s.sound || muted || s.media.muted)
-      return;
-    const tick = () => {
-      const left = s.timer.deadline! - Date.now() - offset.current;
-      const key = String(s.timer.deadline);
-      if (
-        left > 0 &&
-        left <= s.warningSeconds * 1000 &&
-        warning.current !== key
-      ) {
-        tone.current?.play();
-        warning.current = key;
-      }
-    };
-    const interval = setInterval(tick, 200);
-    return () => clearInterval(interval);
-  }, [
-    s?.timer.deadline,
-    s?.sound,
-    s?.warningSeconds,
-    s?.media.muted,
-    enabled,
-    muted,
-  ]);
   const q = s?.question;
-  const m = q?.media.find((m) => m.role === "question");
+  const m = q?.media.find((item) => item.role === "question");
   useEffect(() => {
-    const el = mediaRef.current;
-    if (!s || !el || !m) return;
+    if (!s || !video || !m) return;
+    const end =
+      s.performance?.stage === "listening"
+        ? m.start + (s.performance.stopPosition ?? 0)
+        : s.performance
+          ? (m.end ?? Infinity)
+          : Math.min(m.end ?? Infinity, m.start + s.clipDuration);
     const apply = () => {
-      el.volume = s.volume * m.volume;
-      el.muted = s.media.muted || muted;
-      const pos =
-        m.start +
-        s.media.position +
-        (s.media.status === "playing"
-          ? (Date.now() + offset.current - s.media.changedAt) / 1000
-          : 0);
-      const end = Math.min(m.end ?? Infinity, m.start + s.clipDuration);
-      if (Math.abs(el.currentTime - pos) > 0.7 && Number.isFinite(pos))
-        el.currentTime = Math.min(pos, end);
-      if (s.media.status === "playing" && enabled && pos < end)
-        el.play().catch(() =>
-          setPlaybackError("Enable audio to play this clip."),
-        );
-      else el.pause();
+      const elapsed =
+        s.media.status === "playing"
+          ? Math.max(0, Date.now() + offset.current - s.media.changedAt) / 1000
+          : 0;
+      const position = m.start + s.media.position + elapsed;
+      if (video.readyState && Math.abs(video.currentTime - position) > 0.25)
+        video.currentTime = Math.min(position, end);
+      if (s.media.status === "playing" && position < end)
+        void video
+          .play()
+          .catch(() => setPlaybackError("This video cannot be displayed."));
+      else video.pause();
     };
     apply();
-    el.addEventListener("loadedmetadata", apply);
-    const interval = setInterval(() => {
-      if (
-        el.currentTime >= Math.min(m.end ?? Infinity, m.start + s.clipDuration)
-      )
-        el.pause();
-    }, 100);
+    video.addEventListener("loadedmetadata", apply);
+    const interval = setInterval(apply, 250);
     return () => {
       clearInterval(interval);
-      el.removeEventListener("loadedmetadata", apply);
+      video.removeEventListener("loadedmetadata", apply);
     };
-  }, [s?.media, s?.volume, s?.clipDuration, m, enabled, muted]);
-  useEffect(() => {
-    const el = musicRef.current;
-    if (!el || !s) return;
-    el.volume = s.backgroundVolume * s.volume;
-    el.muted = s.media.muted || muted;
-    if (enabled && s.status === "playing" && s.media.status !== "playing")
-      el.play().catch(() => {});
-    else el.pause();
-  }, [
-    s?.backgroundMusicId,
-    s?.backgroundVolume,
-    s?.volume,
-    s?.media.status,
-    s?.status,
-    s?.media.muted,
-    enabled,
-    muted,
-  ]);
+  }, [s?.media, s?.performance, s?.clipDuration, m, video]);
   const fullscreen = () =>
     document.documentElement.requestFullscreen().catch(() => {});
-  const preflight = () => {
-    setEnabled(true);
-    setMuted(false);
-    tone.current?.play();
-    fullscreen();
-  };
   if (error)
     return (
       <div className="projection">
@@ -180,6 +101,7 @@ export function Projection() {
       style={{ "--game-color": g.color } as React.CSSProperties}
     >
       <div className="projection-backdrop" />
+      <GameFeedbackOverlay cue={feedback} reducedMotion={s.reducedMotion} />
       {s.upcomingMedia.map((media) =>
         media.mime.startsWith("audio") ? (
           <audio
@@ -195,14 +117,6 @@ export function Projection() {
             src={`/api/display/${sessionId}/media/${media.id}`}
           />
         ) : null,
-      )}
-      {s.backgroundMusicId && (
-        <audio
-          ref={musicRef}
-          loop
-          preload="auto"
-          src={`/api/display/${sessionId}/media/${s.backgroundMusicId}`}
-        />
       )}
       <header className="projection-header">
         <div className="projection-brand">
@@ -337,9 +251,6 @@ export function Projection() {
               {m &&
                 (m.mime.startsWith("audio") ? (
                   <audio
-                    ref={(el) => {
-                      mediaRef.current = el;
-                    }}
                     src={`/api/display/${sessionId}/media/${m.id}`}
                     preload="auto"
                     onCanPlay={() => {
@@ -355,10 +266,13 @@ export function Projection() {
                 ) : m.mime.startsWith("video") ? (
                   <video
                     className="projection-video"
-                    onCanPlay={() => reportMediaReady(m.id, "ready")}
-                    ref={(el) => {
-                      mediaRef.current = el;
+                    onCanPlay={() => {
+                      setPlaybackError("");
+                      reportMediaReady(m.id, "ready");
                     }}
+                    ref={setVideo}
+                    muted
+                    playsInline
                     src={`/api/display/${sessionId}/media/${m.id}`}
                     preload="auto"
                     onError={() =>
@@ -403,20 +317,9 @@ export function Projection() {
         ))}
       </footer>
       <div className="projection-utilities">
-        {!connected && <span>Reconnecting…</span>}
-        {!enabled && (
-          <button onClick={preflight}>
-            <Volume2 size={16} /> Enable audio & test fullscreen
-          </button>
-        )}
-        <button title="Fullscreen" onClick={fullscreen}>
+        {!connected && <span>Reconnecting?</span>}
+        <button title="Fullscreen" aria-label="Fullscreen" onClick={fullscreen}>
           <Maximize size={15} />
-        </button>
-        <button
-          title={muted ? "Unmute this display" : "Mute this display"}
-          onClick={() => setMuted(!muted)}
-        >
-          {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
         </button>
       </div>
     </div>

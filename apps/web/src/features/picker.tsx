@@ -2,13 +2,13 @@ import { Check, MonitorUp, Shuffle } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useSession } from "./session-hooks";
 import { CheckList } from "../components/check-list";
-import { Field, PageTitle } from "../components/common";
+import { ErrorBox, Field, Loading, PageTitle } from "../components/common";
 import { PickerReveal } from "../components/picker-reveal";
 import { Button } from "../components/ui/button";
 import { act, api, send, useData } from "../lib";
-export function Picker() {
-  const { data: players } = useData("/players?limit=1000");
-  const [ids, setIds] = useState<string[]>([]);
+export function Picker({ initialIds = [] }: { initialIds?: string[] }) {
+  const { data: players, error, isLoading } = useData("/players?limit=1000");
+  const [ids, setIds] = useState<string[]>(initialIds);
   const [count, setCount] = useState(1);
   const [pickTeams, setPickTeams] = useState(false);
   const [preventRepeat, setPreventRepeat] = useState(true);
@@ -79,9 +79,13 @@ export function Picker() {
   return (
     <>
       <PageTitle
-        eyebrow="A LITTLE LUCK GOES A LONG WAY"
-        title="Random player picker"
-        description="Choose fairly from eligible participants, then accept or redraw the result."
+        level={2}
+        title="Random selection"
+        description={
+          session
+            ? "Review the saved draw or start a new one to change participants."
+            : "Choose participants and draw a name."
+        }
       >
         {session && (
           <Button variant="outline" asChild>
@@ -91,126 +95,143 @@ export function Picker() {
           </Button>
         )}
       </PageTitle>
-      <div className="configure-grid">
-        <section className="panel">
-          <div className="section-heading">
-            <h2>Eligible participants</h2>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setIds(players?.items.map((p: any) => p.id) ?? [])}
-            >
-              Select all
-            </Button>
-          </div>
-          <p>
-            Only checked participants enter the draw. Accepted winners cannot
-            repeat until reset.
-          </p>
-          <CheckList
-            items={players?.items ?? []}
-            value={ids}
-            onChange={setIds}
-          />
-          <label className="toggle-row">
-            <span>Pick a balanced team</span>
-            <input
-              type="checkbox"
-              checked={pickTeams}
-              disabled={!!session}
-              onChange={(e) => setPickTeams(e.target.checked)}
-            />
-          </label>
-          <label className="toggle-row">
-            <span>Prevent accepted repeat winners</span>
-            <input
-              type="checkbox"
-              checked={preventRepeat}
-              disabled={!!session}
-              onChange={(e) => setPreventRepeat(e.target.checked)}
-            />
-          </label>
-          <Field label="Number to pick">
-            <input
-              type="number"
-              min="1"
-              max="100"
-              value={count}
-              onChange={(e) => setCount(+e.target.value)}
-            />
-          </Field>
-          <Button disabled={!ids.length || busy} onClick={pick}>
-            <Shuffle size={16} />
-            {busy ? "Choosing…" : "Pick players"}
-          </Button>
-          {session && (
-            <p className="muted">
-              The active draw uses its saved participant pool. Start a new draw
-              to change participants.
-            </p>
-          )}
-        </section>
-        <section className="panel picker-stage">
-          <Shuffle size={48} className={busy ? "spin" : ""} />
-          <h2>{busy ? "Who will it be?" : "A moment in the spotlight"}</h2>
-          {session && (
-            <PickerReveal
-              selected={session.state.picker.selected}
-              revealAt={session.state.picker.revealAt ?? 0}
-            />
-          )}
-          {session && (
-            <div className="actions">
+      {isLoading ? (
+        <Loading />
+      ) : error ? (
+        <ErrorBox error={error} />
+      ) : (
+        <div className="picker-layout">
+          <section className="panel">
+            <div className="section-heading">
+              <h2>Eligible participants</h2>
               <Button
+                size="sm"
+                variant="outline"
+                disabled={!!session}
                 onClick={() =>
-                  act(async () => {
-                    setSession(
-                      await send(`/sessions/${session.id}/commands`, {
-                        id: crypto.randomUUID(),
-                        version: session.version,
-                        type: "picker-accept",
-                      }),
-                    );
-                  }, "Winners accepted")
+                  setIds(players?.items.map((p: any) => p.id) ?? [])
                 }
               >
-                <Check size={16} />
-                Accept
+                Select all
               </Button>
-              <Button variant="outline" onClick={pick}>
-                Redraw
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  act(
-                    async () =>
+            </div>
+            <p className="muted">
+              {ids.length} participants in{" "}
+              {session ? "this saved draw" : "the draw"}.
+            </p>
+            <CheckList
+              items={players?.items ?? []}
+              value={ids}
+              onChange={setIds}
+              disabled={!!session}
+              searchable
+            />
+            <label className="toggle-row">
+              <span>Pick a balanced team</span>
+              <input
+                type="checkbox"
+                checked={pickTeams}
+                disabled={!!session}
+                onChange={(e) => setPickTeams(e.target.checked)}
+              />
+            </label>
+            <label className="toggle-row">
+              <span>Prevent repeat winners</span>
+              <input
+                type="checkbox"
+                checked={preventRepeat}
+                disabled={!!session}
+                onChange={(e) => setPreventRepeat(e.target.checked)}
+              />
+            </label>
+            <Field label="Number to pick">
+              <input
+                type="number"
+                min="1"
+                max="100"
+                value={count}
+                onChange={(e) => setCount(+e.target.value)}
+              />
+            </Field>
+            <Button disabled={!ids.length || busy} onClick={pick}>
+              <Shuffle size={16} />
+              {busy ? "Choosing…" : "Pick players"}
+            </Button>
+            {session && (
+              <p className="muted">
+                The active draw uses its saved participant pool. Start a new
+                draw to change participants.
+              </p>
+            )}
+          </section>
+          <section className="panel picker-stage">
+            <Shuffle size={48} className={busy ? "spin" : ""} />
+            <h2>
+              {busy
+                ? "Choosing a participant…"
+                : session
+                  ? "Selection result"
+                  : "Ready to draw"}
+            </h2>
+            {session && (
+              <PickerReveal
+                selected={session.state.picker.selected}
+                revealAt={session.state.picker.revealAt ?? 0}
+              />
+            )}
+            {session && (
+              <div className="actions">
+                <Button
+                  onClick={() =>
+                    act(async () => {
                       setSession(
                         await send(`/sessions/${session.id}/commands`, {
                           id: crypto.randomUUID(),
                           version: session.version,
-                          type: "picker-reset",
+                          type: "picker-accept",
                         }),
-                      ),
-                    "Winner history reset",
-                  )
-                }
-              >
-                Reset history
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  localStorage.removeItem("gamehub-picker");
-                  setSession(null);
-                }}
-              >
-                New draw
-              </Button>
-            </div>
-          )}
-        </section>
-      </div>
+                      );
+                    }, "Winners accepted")
+                  }
+                >
+                  <Check size={16} />
+                  Accept
+                </Button>
+                <Button variant="outline" onClick={pick}>
+                  Redraw
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    act(
+                      async () =>
+                        setSession(
+                          await send(`/sessions/${session.id}/commands`, {
+                            id: crypto.randomUUID(),
+                            version: session.version,
+                            type: "picker-reset",
+                          }),
+                        ),
+                      "Winner history reset",
+                    )
+                  }
+                >
+                  Reset history
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    localStorage.removeItem("gamehub-picker");
+                    setSession(null);
+                  }}
+                >
+                  New draw
+                </Button>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
     </>
   );
 }

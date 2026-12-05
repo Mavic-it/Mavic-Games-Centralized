@@ -10,6 +10,11 @@ model Department {
   name String @unique
   players Player[]
 }
+model Branch {
+  id String @id @default(uuid())
+  name String @unique
+  players Player[]
+}
 model Player {
   id String @id @default(uuid())
   firstName String
@@ -17,6 +22,8 @@ model Player {
   displayName String
   departmentId String?
   department Department? @relation(fields:[departmentId], references:[id])
+  branchId String?
+  branch Branch? @relation(fields:[branchId], references:[id], onDelete:SetNull)
   pictureId String?
   notes String @default("")
   archived Boolean @default(false)
@@ -26,6 +33,7 @@ model Player {
   eventPlayers EventPlayer[]
   sessionPlayers SessionPlayer[]
   @@index([displayName])
+  @@index([branchId])
 }
 model Team {
   id String @id @default(uuid())
@@ -54,6 +62,10 @@ model Event {
   players EventPlayer[]
   lineup EventGame[]
   sessions GameSession[]
+  playlists AudioPlaylist[]
+  soundboard SoundboardButton[]
+  customSoundboard Boolean @default(false)
+  raffleAudio RaffleAudioPreset[]
   createdAt DateTime @default(now())
 }
 model EventPlayer {
@@ -140,13 +152,81 @@ model MediaAsset {
   size Int
   checksum String @unique
   category String
+  description String @default("")
+  duration Float?
   tags String[]
   volume Float @default(0.8)
   start Float @default(0)
   end Float?
   archived Boolean @default(false)
   questions QuestionMedia[]
+  playlistTracks AudioPlaylistTrack[]
+  soundboardButtons SoundboardButton[]
+  raffleSuspense RaffleAudioPreset[] @relation("RaffleSuspense")
+  raffleDrumroll RaffleAudioPreset[] @relation("RaffleDrumroll")
+  raffleCelebration RaffleAudioPreset[] @relation("RaffleCelebration")
   createdAt DateTime @default(now())
+}
+model AudioCategory {
+  name String @id
+}
+model AudioPlaylist {
+  id String @id @default(uuid())
+  eventId String
+  event Event @relation(fields:[eventId], references:[id], onDelete:Cascade)
+  name String
+  mode String @default("once")
+  autoNext Boolean @default(true)
+  tracks AudioPlaylistTrack[]
+  @@index([eventId])
+}
+model AudioPlaylistTrack {
+  id String @id @default(uuid())
+  playlistId String
+  playlist AudioPlaylist @relation(fields:[playlistId], references:[id], onDelete:Cascade)
+  mediaId String
+  media MediaAsset @relation(fields:[mediaId], references:[id], onDelete:Restrict)
+  position Int
+  volume Float @default(1)
+  start Float @default(0)
+  end Float?
+  fadeIn Float?
+  fadeOut Float?
+  manualCue Boolean @default(false)
+  @@unique([playlistId,position])
+  @@index([mediaId])
+}
+model SoundboardButton {
+  id String @id @default(uuid())
+  eventId String
+  event Event @relation(fields:[eventId], references:[id], onDelete:Cascade)
+  mediaId String?
+  media MediaAsset? @relation(fields:[mediaId], references:[id], onDelete:Restrict)
+  position Int
+  label String
+  color String
+  icon String
+  builtin String?
+  volume Float @default(1)
+  loop Boolean @default(false)
+  @@unique([eventId,position])
+  @@index([mediaId])
+}
+model RaffleAudioPreset {
+  eventId String
+  event Event @relation(fields:[eventId], references:[id], onDelete:Cascade)
+  tier String
+  suspenseId String?
+  suspense MediaAsset? @relation("RaffleSuspense", fields:[suspenseId], references:[id], onDelete:Restrict)
+  drumrollId String?
+  drumroll MediaAsset? @relation("RaffleDrumroll", fields:[drumrollId], references:[id], onDelete:Restrict)
+  celebrationId String?
+  celebration MediaAsset? @relation("RaffleCelebration", fields:[celebrationId], references:[id], onDelete:Restrict)
+  fade Float @default(1)
+  @@id([eventId,tier])
+  @@index([suspenseId])
+  @@index([drumrollId])
+  @@index([celebrationId])
 }
 model QuestionMedia {
   questionId String
