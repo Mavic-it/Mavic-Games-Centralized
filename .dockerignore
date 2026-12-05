@@ -1,7 +1,7 @@
 node_modules
 .git
-.env
-.env.*
+**/.env
+**/.env.*
 .gamehub
 .gitignore
 .github
@@ -9,6 +9,8 @@ node_modules
 .windsurf
 .bun-cache
 storage
+backups
+**/.gamehub-storage-id
 test-results
 playwright-report
 **/dist
@@ -16,9 +18,14 @@ packages/database/generated
 docs/screenshots
 release
 runtime
+# Legacy PostgreSQL dumps without file extensions.
 gamehubbackup
-**/backup-*
+games
+# Generated backup directories can also be exported outside storage.
+**/backup-*/**
 **/*.dump
 **/*.zip
 **/*.tar
+**/*.tar.gz
+**/*.tgz
 **/*.log

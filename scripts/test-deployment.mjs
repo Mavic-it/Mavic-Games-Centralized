@@ -335,6 +335,11 @@ try {
     true,
   );
   if (docker) {
+    const dockerPlayer = await request(target, "/players", {
+      firstName: "Docker",
+      lastName: "Transfer",
+      displayName: "Docker Transfer",
+    });
     const state = JSON.parse(
       await fs.readFile(path.join(target.folder, "deployment.json"), "utf8"),
     );
@@ -369,6 +374,17 @@ try {
         stdio: "inherit",
       },
     );
+    const restarted = await request(target, "/health");
+    assert.equal(restarted.deployment, state.id);
+    assert.equal(restarted.database, "connected");
+    assert.equal(restarted.frontend, true);
+    assert.equal(restarted.storage, "writable");
+    assert.equal(
+      (await request(target, "/players?limit=100")).items.some(
+        (item) => item.id === dockerPlayer.id,
+      ),
+      true,
+    );
     const exported = path.join(work, "docker export");
     launcher(target, "backup", "--to", exported);
     const [dockerBackup] = await fs.readdir(exported);
@@ -379,6 +395,12 @@ try {
       path.join(exported, dockerBackup),
       "--confirm",
       "RESTORE GAMEHUB",
+    );
+    assert.equal(
+      (await request(native, "/players?limit=100")).items.some(
+        (item) => item.id === dockerPlayer.id,
+      ),
+      true,
     );
     assert.equal(
       (await fetch(native.origin + "/api/media/" + media.id + "/file")).status,

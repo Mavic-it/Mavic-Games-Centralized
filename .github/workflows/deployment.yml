@@ -45,7 +45,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 3s --health-timeout 5s --health-retries 20
     env:
       GAMEHUB_SMOKE_DATABASE_URL: postgresql://postgres:ci-only-ephemeral@127.0.0.1:5432/postgres
@@ -70,6 +70,10 @@ jobs:
           mkdir -p "$PG_BIN"
           ln -s /usr/lib/postgresql/18/bin/pg_dump "$PG_BIN/pg_dump"
           ln -s /usr/lib/postgresql/18/bin/pg_restore "$PG_BIN/pg_restore"
+      - name: Validate Compose configuration
+        env:
+          GAMEHUB_DB_PASSWORD: ci-compose-config-placeholder
+        run: docker compose -f compose.yaml config --quiet
       - run: docker build -t gamehub:local .
       - name: Check Compose and transfer data between native and Docker
         run: node scripts/test-deployment.mjs --docker
