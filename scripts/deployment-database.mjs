@@ -97,11 +97,12 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   try {
+    const initializing = process.env.GAMEHUB_INITIALIZE_DATA === "1";
     await inspectDatabase(process.env, {
-      expected:
-        Boolean(process.env.GAMEHUB_DATA_ID) &&
-        process.env.GAMEHUB_INITIALIZE_DATA !== "1",
-      initialize: process.env.GAMEHUB_INITIALIZE_DATA === "1",
+      expected: Boolean(process.env.GAMEHUB_DATA_ID) && !initializing,
+      // A first migration needs an empty schema. The launcher checks identity
+      // before migrating and explicitly initializes it afterwards.
+      initialize: initializing && process.argv[2] === "--initialize",
     });
   } catch (error) {
     console.error(error.message);

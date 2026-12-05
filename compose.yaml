@@ -52,6 +52,7 @@ services:
       - |
         node scripts/deployment-database.mjs
         bun run db:migrate
+        if [ "$$GAMEHUB_INITIALIZE_DATA" = "1" ]; then node scripts/deployment-database.mjs --initialize; fi
         if [ "$$GAMEHUB_SEED" = "1" ]; then bun run db:seed; fi
     depends_on:
       db:
