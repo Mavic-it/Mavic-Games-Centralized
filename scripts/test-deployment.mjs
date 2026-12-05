@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { createServer } from "node:net";
@@ -80,6 +80,7 @@ async function profile(name, db, assignedPort) {
     folder,
     storage,
     env,
+    docker: !db,
     nativeConfig,
     origin: `http://127.0.0.1:${port}`,
     port,
@@ -147,6 +148,41 @@ async function socketConnect(origin) {
   } finally {
     socket.close();
   }
+}
+
+async function reportDockerFailure(profile) {
+  const files = await fs.readdir(profile.folder);
+  for (const name of files.filter((file) => file.endsWith(".log")).sort()) {
+    const log = await fs.readFile(path.join(profile.folder, name), "utf8");
+    console.error(
+      `\n${name}\n${log.trimEnd().split("\n").slice(-80).join("\n")}`,
+    );
+  }
+
+  spawnSync(
+    "docker",
+    [
+      "compose",
+      "--env-file",
+      profile.env.GAMEHUB_DOCKER_ENV,
+      "-f",
+      "compose.yaml",
+      "logs",
+      "--no-color",
+      "--tail",
+      "80",
+      "db",
+      "migrate",
+      "app",
+    ],
+    {
+      cwd: root,
+      env: profile.env,
+      stdio: "inherit",
+      timeout: 15_000,
+      windowsHide: true,
+    },
+  );
 }
 
 await admin.connect();
@@ -410,6 +446,16 @@ try {
   console.log(
     "PASS: setup, persistence, health, port conflicts, duplicate startup, backup, restore, and transfer.",
   );
+} catch (error) {
+  const target = profiles.find((profile) => profile.docker);
+  if (target)
+    await reportDockerFailure(target).catch((diagnosticError) =>
+      console.error(
+        "Could not collect Docker smoke test logs:",
+        diagnosticError.message,
+      ),
+    );
+  throw error;
 } finally {
   for (const item of profiles.reverse()) {
     try {
