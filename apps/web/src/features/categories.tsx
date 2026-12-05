@@ -1,6 +1,6 @@
 import { FolderOpen, Plus } from "lucide-react";
 import { useState } from "react";
-import { ErrorBox, PageTitle } from "../components/common";
+import { Empty, ErrorBox } from "../components/common";
 import { Button } from "../components/ui/button";
 import { act, send, useData } from "../lib";
 export function Categories() {
@@ -8,10 +8,6 @@ export function Categories() {
   const [name, setName] = useState("");
   return (
     <>
-      <PageTitle
-        title="Categories"
-        description="Organize your questions around the things your crowd loves."
-      />
       <form
         className="toolbar"
         onSubmit={async (e) => {
@@ -41,6 +37,12 @@ export function Categories() {
             </div>
           ))}
         </div>
+      )}
+      {!error && !data?.length && (
+        <Empty
+          title="No categories yet"
+          text="Add a category to organize questions."
+        />
       )}
     </>
   );

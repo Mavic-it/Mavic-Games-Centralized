@@ -1,0 +1,100 @@
+name: ${GAMEHUB_PROJECT:-gamehub}
+
+x-gamehub: &gamehub
+  image: ${GAMEHUB_IMAGE:-gamehub:local}
+  build: .
+  pull_policy: never
+  user: "${GAMEHUB_UID:-999}:${GAMEHUB_GID:-999}"
+  environment: &application-env
+    DATABASE_URL: postgresql://gamehub:${GAMEHUB_DB_PASSWORD:?Configure GAMEHUB_DB_PASSWORD in .env.docker}@db:5432/gamehub
+    GAMEHUB_DATA_ID: ${GAMEHUB_DATA_ID:-}
+    GAMEHUB_BUILD: ${GAMEHUB_IMAGE:-gamehub:local}
+    HOME: /tmp
+
+services:
+  db:
+    image: postgres:18.7-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gamehub
+      POSTGRES_USER: gamehub
+      POSTGRES_PASSWORD: ${GAMEHUB_DB_PASSWORD:?Configure GAMEHUB_DB_PASSWORD in .env.docker}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # PostgreSQL's temporary initialization server listens only on a Unix socket.
+      test:
+        [
+          "CMD",
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "gamehub",
+          "-d",
+          "gamehub",
+        ]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 1m
+
+  migrate:
+    <<: *gamehub
+    restart: "no"
+    environment:
+      <<: *application-env
+      GAMEHUB_INITIALIZE_DATA: ${GAMEHUB_INITIALIZE_DATA:-0}
+      GAMEHUB_SEED: ${GAMEHUB_SEED:-0}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        node scripts/deployment-database.mjs
+        bun run db:migrate
+        if [ "$$GAMEHUB_INITIALIZE_DATA" = "1" ]; then node scripts/deployment-database.mjs --initialize; fi
+        if [ "$$GAMEHUB_SEED" = "1" ]; then bun run db:seed; fi
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *gamehub
+    init: true
+    restart: unless-stopped
+    environment:
+      <<: *application-env
+      GAMEHUB_CONTAINER: "1"
+      GAMEHUB_LAN: ${GAMEHUB_LAN:-0}
+      GAMEHUB_PUBLIC_ORIGIN: ${GAMEHUB_PUBLIC_ORIGIN:-}
+      HOST: 0.0.0.0
+      PORT: "4000"
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-250}
+      STORAGE_PATH: /data
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${GAMEHUB_BIND:-127.0.0.1}:${GAMEHUB_PORT:-4000}:4000"
+    volumes:
+      - type: bind
+        source: ${GAMEHUB_STORAGE:-./storage/docker}
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/api/health').then(r => r.json()).then(x => { if (!x.ok || !x.frontend || x.storage !== 'writable') process.exit(1) }).catch(() => process.exit(1))",
+        ]
+      interval: 4s
+      timeout: 5s
+      retries: 20
+    stop_grace_period: 2m
+volumes:
+  postgres:

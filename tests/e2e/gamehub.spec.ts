@@ -5,17 +5,18 @@ test("dashboard opens directly, resources load and no login appears", async ({
   page,
 }) => {
   await page.goto("/");
-  await expect(page).toHaveURL(/dashboard/);
+  await expect(page).toHaveURL(/home/);
   await expect(
-    page.getByRole("heading", { name: "Good times start here." }),
+    page.getByRole("heading", { name: "Ready to play?" }),
   ).toBeVisible();
-  await expect(page.getByText("Registered players")).toBeVisible();
+  await expect(page.getByText("Total players")).toBeVisible();
+  await page.getByRole("link", { name: "Players", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Players", exact: true }),
+  ).toBeVisible();
   await page
-    .getByRole("link", { name: "Player masterlist", exact: true })
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Player masterlist" }),
-  ).toBeVisible();
+    .getByRole("textbox", { name: "Search players…", exact: true })
+    .fill("Mika Santos");
   await expect(
     page.getByRole("strong").filter({ hasText: "Mika Santos" }),
   ).toBeVisible();
@@ -39,6 +40,7 @@ for (const gameId of gameIds)
     });
     expect(uploaded.ok()).toBeTruthy();
     const media = (await uploaded.json())[0];
+    const categories = await (await request.get("/api/categories")).json();
     if (gameId === "guess-the-song") {
       const range = await request.get(`/api/media/${media.id}/file`, {
         headers: { Range: "bytes=0-15" },
@@ -53,6 +55,16 @@ for (const gameId of gameIds)
         gameId,
         text: "E2E public mystery prompt",
         points: 10,
+        categoryId: gameId === "pinoy-henyo" ? categories[0].id : undefined,
+        metadata:
+          gameId === "sing-it-guess-it"
+            ? {
+                songTitle: "E2E PRIVATE SONG",
+                lyricsBefore: "E2E visible lyric",
+                stopTime: 0.15,
+                answerTimeLimit: 10,
+              }
+            : {},
         answers: [
           {
             text: "E2E PRIVATE SECRET",
@@ -60,6 +72,16 @@ for (const gameId of gameIds)
             points: 30,
             alternatives: ["DO NOT LEAK"],
           },
+          ...(gameId === "family-feud"
+            ? [
+                {
+                  text: "SECOND PRIVATE",
+                  rank: 2,
+                  points: 20,
+                  alternatives: [],
+                },
+              ]
+            : []),
         ],
         media: [{ mediaId: media.id, role: "question" }],
       },
@@ -89,7 +111,8 @@ for (const gameId of gameIds)
     host.on("request", (r) => {
       if (r.method() === "POST" && r.url().endsWith("/commands")) {
         const c = r.postDataJSON();
-        if (["correct", "award-round"].includes(c.type)) scoringCommand = c;
+        if (["correct", "award-round", "lyrics-correct"].includes(c.type))
+          scoringCommand = c;
       }
     });
     const projection = await context.newPage();
@@ -111,31 +134,54 @@ for (const gameId of gameIds)
     expect(frames.join(" ")).not.toContain("DO NOT LEAK");
     await host.getByRole("button", { name: "Start game", exact: true }).click();
     if (gameId === "guess-the-song") {
-      await projection
-        .getByRole("button", { name: "Enable audio & test fullscreen" })
-        .click();
       await host
-        .getByRole("button", { name: "Play / replay", exact: true })
+        .getByRole("button", { name: "Play", exact: true })
+        .last()
         .click();
       await expect
         .poll(() =>
-          projection
-            .locator("audio")
-            .last()
+          host
+            .locator('audio[data-audio-channel="question"]')
             .evaluate((el: HTMLAudioElement) => el.currentTime),
         )
         .toBeGreaterThan(0);
+      expect(
+        await projection
+          .locator("audio")
+          .evaluateAll((elements) =>
+            elements.every((element) => (element as HTMLAudioElement).paused),
+          ),
+      ).toBe(true);
     }
     if (gameId === "flip-card-challenge")
       await host.getByTestId("card-0").click();
     if (gameId === "family-feud") {
-      await host.getByRole("button", { name: "Reveal", exact: true }).click();
+      await host
+        .getByRole("button", { name: "Reveal", exact: true })
+        .first()
+        .click();
       await expect(
         projection.getByText("E2E PRIVATE SECRET", { exact: true }),
       ).toBeVisible();
       await host
         .getByRole("button", { name: "Award round bank", exact: true })
         .click();
+    } else if (gameId === "sing-it-guess-it") {
+      await host
+        .getByRole("button", { name: "Play song", exact: true })
+        .click();
+      await expect(
+        host.getByRole("button", { name: "Correct lyrics", exact: true }),
+      ).toBeEnabled();
+      await host
+        .getByRole("button", { name: "Correct lyrics", exact: true })
+        .click();
+      await host
+        .getByRole("button", { name: "Reveal lyrics", exact: true })
+        .click();
+      await expect(
+        projection.getByText("E2E PRIVATE SECRET", { exact: true }),
+      ).toBeVisible();
     } else {
       await host.getByRole("button", { name: "Correct", exact: true }).click();
       await expect(
@@ -163,8 +209,11 @@ for (const gameId of gameIds)
     await expect(
       projection.getByText("E2E PRIVATE SECRET", { exact: true }),
     ).toBeVisible();
-    host.once("dialog", (dialog) => dialog.accept());
     await host.getByRole("button", { name: "End game", exact: true }).click();
+    await host
+      .getByRole("dialog", { name: "End game?", exact: true })
+      .getByRole("button", { name: "End game", exact: true })
+      .click();
     await expect(projection.getByText("A ROUND OF APPLAUSE FOR")).toBeVisible();
     const completed = await (
       await request.get(`/api/sessions/${session.id}`)
@@ -215,7 +264,24 @@ test("player CRUD, eligibility, media validation and backup validation", async (
     },
   });
   expect(bad.status()).toBe(400);
-  const backup = await (await request.post("/api/backups")).json();
+  let backup: any,
+    backupOk = false;
+  // A timer scan can temporarily refuse maintenance; retry only that explicit busy response.
+  await expect
+    .poll(
+      async () => {
+        const response = await request.post("/api/backups");
+        backup = await response.json();
+        backupOk = response.ok();
+        return backup.error ===
+          "Wait for other uploads or updates to finish before backup or restore."
+          ? "busy"
+          : "ready";
+      },
+      { timeout: 5000, intervals: [100, 250, 500] },
+    )
+    .toBe("ready");
+  expect(backupOk, JSON.stringify(backup)).toBeTruthy();
   expect(backup.name).toBeTruthy();
   const valid = await request.post(`/api/backups/${backup.name}/validate`);
   expect(valid.ok()).toBeTruthy();

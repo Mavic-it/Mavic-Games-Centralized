@@ -30,7 +30,9 @@ export function useSession(
       setConnected(true);
       socket.emit("subscribe", { sessionId, role });
     });
-    socket.on("disconnect", () => setConnected(false));
+    socket.on("disconnect", () => {
+      setConnected(false);
+    });
     socket.on("state", (d) => {
       setData((old: any) => (!old || d.version >= old.version ? d : old));
       setError(null);

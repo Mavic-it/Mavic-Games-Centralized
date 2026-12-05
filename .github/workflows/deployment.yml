@@ -1,0 +1,96 @@
+name: GameHub deployment checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Publish this run's verified image to GHCR
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run db:generate
+      - run: bun run lint
+      - run: bun run test
+      - run: bun run build
+
+  deployment:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:18.7-bookworm
+        env:
+          POSTGRES_PASSWORD: ci-only-ephemeral
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 3s --health-timeout 5s --health-retries 20
+    env:
+      GAMEHUB_SMOKE_DATABASE_URL: postgresql://postgres:ci-only-ephemeral@127.0.0.1:5432/postgres
+      PG_BIN: ${{ github.workspace }}/.gamehub/ci-pg-bin
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run db:generate
+      - run: bun run build
+      - name: Install PostgreSQL 18 client tools for native validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+          mkdir -p "$PG_BIN"
+          ln -s /usr/lib/postgresql/18/bin/pg_dump "$PG_BIN/pg_dump"
+          ln -s /usr/lib/postgresql/18/bin/pg_restore "$PG_BIN/pg_restore"
+      - name: Validate Compose configuration
+        env:
+          GAMEHUB_DB_PASSWORD: ci-compose-config-placeholder
+        run: docker compose -f compose.yaml config --quiet
+      - run: docker build -t gamehub:local .
+      - name: Check Compose and transfer data between native and Docker
+        run: node scripts/test-deployment.mjs --docker
+      - name: Prepare an offline Docker bundle
+        if: github.event_name == 'workflow_dispatch'
+        run: node scripts/package-gamehub.mjs docker release/gamehub-docker
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: gamehub-docker
+          path: release/gamehub-docker
+      - name: Publish verified image
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag gamehub:local "ghcr.io/$repository:$GITHUB_SHA"
+          docker push "ghcr.io/$repository:$GITHUB_SHA"

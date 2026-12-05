@@ -3,6 +3,42 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+const durations = new Map<string, Promise<number>>();
+export function mediaDuration(input: string): Promise<number> {
+  const existing = durations.get(input);
+  if (existing) return existing;
+  const pending = new Promise<number>((resolve, reject) => {
+    const child = spawn(
+      process.env.FFMPEG_PATH ?? ffmpegPath!,
+      ["-nostdin", "-hide_banner", "-i", input],
+      { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let details = "";
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(Error("Could not inspect the selected recording."));
+    }, 15000);
+    child.stderr.on("data", (d) => {
+      details = (details + String(d)).slice(-10000);
+    });
+    child.once("error", (e) => {
+      clearTimeout(timeout);
+      reject(e);
+    });
+    child.once("close", () => {
+      clearTimeout(timeout);
+      const match = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(details);
+      if (!match) reject(Error("Could not read the recording duration."));
+      else
+        resolve(
+          Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]),
+        );
+    });
+  });
+  durations.set(input, pending);
+  void pending.catch(() => durations.delete(input));
+  return pending;
+}
 
 /** Decode locally, remove identifying tags and normalize to browser-compatible codecs. */
 export async function prepareMedia(
@@ -105,7 +141,7 @@ export async function prepareMedia(
         else
           reject(
             Error(
-              `Media cannot be decoded. Upload valid MP3/WAV/OGG, H.264 MP4/WebM, or an image. ${details.slice(-300)}`,
+              `Media cannot be decoded. Upload valid MP3/WAV/OGG/M4A, H.264 MP4/WebM, or an image. ${details.slice(-300)}`,
             ),
           );
       });

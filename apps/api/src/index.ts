@@ -1,7 +1,24 @@
 import { leaderboard } from "../../../packages/shared/src/reports";
-import { buildManifest, validateManifest } from "./backup-manifest";
-import { prepareMedia } from "./media-processing";
+import { buildManifest, checksum, validateManifest } from "./backup-manifest";
+import { mediaDuration, prepareMedia } from "./media-processing";
 import { gameModules } from "../../../packages/shared/src/games";
+import {
+  isLyricsQuestion,
+  parseGameQuestion,
+} from "../../../packages/shared/src/game-resources";
+import { soundSettings } from "../../../packages/shared/src/sound-settings";
+import {
+  audioReferences,
+  audioUploadLimit,
+  detachAudio,
+  eventAudioRoutes,
+  maxUploadMb,
+  mediaWrite,
+  soundIds,
+  validateAudio,
+} from "./event-audio";
+import { gameSoundKeys } from "../../../packages/shared/src/event-audio";
+import { playerHistory } from "../../../packages/shared/src/player-history";
 import "dotenv/config";
 import express from "express";
 import { createServer } from "node:http";
@@ -9,10 +26,16 @@ import { Server } from "socket.io";
 import multer from "multer";
 import path from "node:path";
 import { promises as fs, createReadStream } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { db } from "../../../packages/database/src";
+import {
+  claimDatabase,
+  deploymentConfig,
+  shutdownAuthorized,
+} from "./deployment";
 import {
   commandSchema,
   configSchema,
@@ -26,6 +49,7 @@ import {
 } from "../../../packages/shared/src";
 import {
   applyCommand,
+  automaticCommand,
   balancedTeams,
   initialState,
   publicState,
@@ -36,23 +60,20 @@ import {
 let applicationReady = false;
 const app = express();
 const server = createServer(app);
-const port = Number(process.env.PORT ?? 4000);
+const { port, host, hostAllowed, originAllowed } = deploymentConfig(
+  process.env,
+);
 const storage = path.resolve(process.env.STORAGE_PATH ?? "storage");
-const origins = new Set([
-  `http://localhost:${port}`,
-  `http://127.0.0.1:${port}`,
-  process.env.WEB_ORIGIN ?? "http://localhost:5173",
-  "http://127.0.0.1:5173",
-]);
+const frontend = path.resolve("apps/web/dist/index.html");
+const validRequest = (headers: import("node:http").IncomingHttpHeaders) =>
+  !!headers.host &&
+  hostAllowed(headers.host) &&
+  (!headers.origin || originAllowed(headers.origin, headers.host));
 app.use((req, res, next) => {
-  const host = req.headers.host?.split(":")[0];
-  if (
-    !["localhost", "127.0.0.1"].includes(host ?? "") ||
-    (req.headers.origin && !origins.has(req.headers.origin))
-  ) {
+  if (!validRequest(req.headers)) {
     res
       .status(403)
-      .json({ error: "Only local application origins are allowed" });
+      .json({ error: "This GameHub host or origin is not allowed." });
     return;
   }
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -106,16 +127,9 @@ async function exclusiveMaintenance<T>(operation: () => Promise<T>) {
 }
 
 const io = new Server(server, {
-  cors: { origin: (origin, cb) => cb(null, !origin || origins.has(origin)) },
+  cors: { origin: (origin, cb) => cb(null, !origin || originAllowed(origin)) },
   allowRequest: (req, cb) =>
-    cb(
-      null,
-      applicationReady &&
-        ["localhost", "127.0.0.1"].includes(
-          req.headers.host?.split(":")[0] ?? "",
-        ) &&
-        (!req.headers.origin || origins.has(req.headers.origin)),
-    ),
+    cb(null, applicationReady && validRequest(req.headers)),
 });
 const json = (v: unknown) => JSON.parse(JSON.stringify(v));
 const includeQuestion = {
@@ -140,49 +154,71 @@ const route =
 const id = (req: express.Request) => String(req.params.id);
 const int = (value: unknown, fallback: number, max = 100) =>
   Math.max(1, Math.min(max, Number(value) || fallback));
+app.use("/api/event-audio", eventAudioRoutes(storage));
 app.get(
   "/api/health",
   route(async (_, res) => {
     await db.$queryRaw`SELECT 1`;
-    res.json({ ok: true, database: "connected" });
+    await fs.access(path.join(storage, "media"), fsConstants.W_OK);
+    const frontendReady = await fs.access(frontend, fsConstants.R_OK).then(
+      () => true,
+      () => false,
+    );
+    res.json({
+      ok: true,
+      database: "connected",
+      storage: "writable",
+      frontend: frontendReady,
+      deployment: process.env.GAMEHUB_DATA_ID ?? null,
+    });
   }),
 );
+app.post("/api/deployment/shutdown", (req, res) => {
+  if (
+    !shutdownAuthorized(
+      process.env.GAMEHUB_SHUTDOWN_TOKEN,
+      req.get("x-gamehub-shutdown"),
+      req.socket.remoteAddress,
+      req.socket.localAddress,
+    )
+  ) {
+    res.sendStatus(404);
+    return;
+  }
+  res.once("finish", () => void shutdown());
+  res.json({ ok: true });
+});
 app.get(
   "/api/dashboard",
   route(async (_, res) => {
-    const [players, questions, media, sessions, events] = await Promise.all([
-      db.player.findMany(),
-      db.question.count({ where: { archived: false } }),
-      db.mediaAsset.aggregate({ _count: true, _sum: { size: true } }),
-      db.gameSession.findMany({
-        where: { purpose: "game" },
-        orderBy: { createdAt: "desc" },
-        take: 30,
-        include: { game: true, event: true, players: true },
-      }),
-      db.event.findMany({
-        orderBy: { date: "desc" },
-        take: 5,
-        include: { _count: { select: { players: true, lineup: true } } },
-      }),
-    ]);
-    res.json({
-      players: players.filter((p) => !p.archived).length,
-      archived: players.filter((p) => p.archived).length,
-      games: await db.game.count(),
-      questions,
-      media: media._count,
-      storageBytes: media._sum.size ?? 0,
-      completed: await db.gameSession.count({
-        where: { status: "completed", purpose: "game" },
-      }),
-      recent: sessions,
-      events,
-      participation: sessions.reduce(
-        (n, s) => n + s.players.filter((p) => !p.excluded).length,
-        0,
-      ),
-    });
+    const upcomingWhere = {
+      date: { gte: new Date() },
+      status: { in: ["planned", "active"] },
+    };
+    const [players, games, activeSession, upcomingEvent, upcomingCount] =
+      await Promise.all([
+        db.player.count({ where: { archived: false } }),
+        db.game.count(),
+        db.gameSession.findFirst({
+          where: {
+            purpose: "game",
+            status: { in: ["ready", "playing", "paused"] },
+          },
+          orderBy: { updatedAt: "desc" },
+          select: {
+            id: true,
+            game: { select: { title: true } },
+            event: { select: { name: true } },
+          },
+        }),
+        db.event.findFirst({
+          where: upcomingWhere,
+          orderBy: { date: "asc" },
+          include: { _count: { select: { players: true, lineup: true } } },
+        }),
+        db.event.count({ where: upcomingWhere }),
+      ]);
+    res.json({ players, games, activeSession, upcomingEvent, upcomingCount });
   }),
 );
 app.get(
@@ -204,14 +240,18 @@ app.get(
 );
 app.put(
   "/api/games/:id",
-  route(async (req, res) =>
+  route(async (req, res) => {
+    const settings =
+      gameModules[id(req) as keyof typeof gameModules]?.configSchema.parse(
+        req.body,
+      ) ?? configSchema.parse(req.body);
     res.json(
-      await db.game.update({
-        where: { id: id(req) },
-        data: { settings: json(configSchema.parse(req.body)) },
+      await mediaWrite(async (tx) => {
+        await validateAudio(tx, storage, soundIds(settings));
+        return tx.game.update({ where: { id: id(req) }, data: { settings } });
       }),
-    ),
-  ),
+    );
+  }),
 );
 app.get(
   "/api/players",
@@ -233,12 +273,13 @@ app.get(
       ...(req.query.departmentId
         ? { departmentId: String(req.query.departmentId) }
         : {}),
+      ...(req.query.branchId ? { branchId: String(req.query.branchId) } : {}),
     };
     const [items, total] = await Promise.all([
       db.player.findMany({
         where,
-        include: { department: true },
-        orderBy: { displayName: "asc" },
+        include: { department: true, branch: true },
+        orderBy: [{ displayName: "asc" }, { id: "asc" }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -269,26 +310,100 @@ app.put(
 app.post(
   "/api/players/import",
   route(async (req, res) => {
-    const rows = z.array(playerSchema).min(1).max(1000).parse(req.body);
+    const rows = z
+      .array(
+        playerSchema.extend({
+          department: z.string().trim().max(100).optional(),
+          branch: z.string().trim().max(100).optional(),
+        }),
+      )
+      .min(1)
+      .max(1000)
+      .parse(req.body);
     res.json(
-      await db.$transaction(rows.map((data) => db.player.create({ data }))),
+      await db.$transaction(
+        async (tx) => {
+          const results = [];
+          for (const { department, branch, ...data } of rows) {
+            const departmentId = department
+              ? (
+                  await tx.department.upsert({
+                    where: { name: department },
+                    create: { name: department },
+                    update: {},
+                  })
+                ).id
+              : data.departmentId;
+            const branchId = branch
+              ? (
+                  await tx.branch.upsert({
+                    where: { name: branch },
+                    create: { name: branch },
+                    update: {},
+                  })
+                ).id
+              : data.branchId;
+            results.push(
+              await tx.player.create({
+                data: { ...data, departmentId, branchId },
+              }),
+            );
+          }
+          return results;
+        },
+        { timeout: 30000 },
+      ),
     );
   }),
 );
 app.get(
   "/api/players/:id/history",
-  route(async (req, res) =>
-    res.json(
-      await db.sessionPlayer.findMany({
-        where: { playerId: id(req) },
-        include: { session: { include: { game: true, event: true } } },
-      }),
-    ),
-  ),
+  route(async (req, res) => {
+    const records = await db.sessionPlayer.findMany({
+      where: { playerId: id(req) },
+      include: { session: { include: { game: true, event: true } } },
+      orderBy: [{ session: { createdAt: "desc" } }, { sessionId: "desc" }],
+    });
+    if (!req.query.page && !req.query.limit) {
+      res.json(records);
+      return;
+    }
+    const history = playerHistory(records, id(req));
+    const search = String(req.query.search ?? "")
+      .trim()
+      .toLowerCase();
+    const filtered = history.items.filter(
+      (r) =>
+        (!search ||
+          `${r.gameName} ${r.eventName ?? ""} ${r.teamName ?? ""}`
+            .toLowerCase()
+            .includes(search)) &&
+        (!req.query.status ||
+          req.query.status === "all" ||
+          (req.query.status === "excluded"
+            ? r.excluded
+            : req.query.status === "active"
+              ? !r.excluded && r.status !== "completed"
+              : r.status === "completed" && !r.excluded)),
+    );
+    const limit = int(req.query.limit, 5, 50),
+      page = Math.min(
+        int(req.query.page, 1, 100000),
+        Math.max(1, Math.ceil(filtered.length / limit)),
+      );
+    res.json({
+      items: filtered.slice((page - 1) * limit, page * limit),
+      total: filtered.length,
+      page,
+      limit,
+      summary: history.summary,
+    });
+  }),
 );
 for (const [endpoint, model] of [
   ["departments", "department"],
   ["categories", "category"],
+  ["branches", "branch"],
 ] as const) {
   app.get(
     `/api/${endpoint}`,
@@ -296,7 +411,9 @@ for (const [endpoint, model] of [
       res.json(
         await (model === "department"
           ? db.department.findMany({ orderBy: { name: "asc" } })
-          : db.category.findMany({ orderBy: { name: "asc" } })),
+          : model === "branch"
+            ? db.branch.findMany({ orderBy: { name: "asc" } })
+            : db.category.findMany({ orderBy: { name: "asc" } })),
       ),
     ),
   );
@@ -310,11 +427,19 @@ for (const [endpoint, model] of [
                 .object({ name: z.string().trim().min(1).max(100) })
                 .parse(req.body),
             })
-          : db.category.create({
-              data: z
-                .object({ name: z.string().trim().min(1).max(100) })
-                .parse(req.body),
-            })),
+          : model === "branch"
+            ? db.branch.upsert({
+                where: {
+                  name: z.string().trim().min(1).max(100).parse(req.body.name),
+                },
+                create: { name: req.body.name.trim() },
+                update: {},
+              })
+            : db.category.create({
+                data: z
+                  .object({ name: z.string().trim().min(1).max(100) })
+                  .parse(req.body),
+              })),
       ),
     ),
   );
@@ -336,6 +461,37 @@ const teamSchema = z.object({
   color: z.string().regex(/^#[0-9a-f]{6}$/i),
   playerIds: z.array(z.string()).max(1000).default([]),
 });
+app.post(
+  "/api/teams/random",
+  route(async (req, res) => {
+    const body = z
+      .object({
+        playerIds: z.array(z.string()).min(2).max(1000),
+        count: z.number().int().min(2).max(20),
+      })
+      .parse(req.body);
+    const players = await db.player.findMany({
+      where: { id: { in: body.playerIds }, archived: false },
+    });
+    if (players.length !== new Set(body.playerIds).size)
+      throw Error("Some selected players are unavailable");
+    if (players.length < body.count)
+      throw Error("Select at least one player per team");
+    const groups = balancedTeams(players, body.count);
+    const teams = await db.$transaction(
+      groups.map((members, i) =>
+        db.team.create({
+          data: {
+            name: `Team ${String.fromCharCode(65 + i)}`,
+            color: ["#a78bfa", "#52c7a9", "#f0b85b", "#f38bb4"][i % 4],
+            members: { create: members.map((p) => ({ playerId: p.id })) },
+          },
+        }),
+      ),
+    );
+    res.status(201).json(teams);
+  }),
+);
 app.post(
   "/api/teams",
   route(async (req, res) => {
@@ -387,10 +543,30 @@ app.get(
       ...(req.query.gameId ? { gameId: String(req.query.gameId) } : {}),
       ...(req.query.search
         ? {
-            text: {
-              contains: String(req.query.search),
-              mode: "insensitive" as const,
-            },
+            OR: [
+              {
+                text: {
+                  contains: String(req.query.search),
+                  mode: "insensitive" as const,
+                },
+              },
+              {
+                answers: {
+                  some: {
+                    text: {
+                      contains: String(req.query.search),
+                      mode: "insensitive" as const,
+                    },
+                  },
+                },
+              },
+              {
+                metadata: {
+                  path: ["songTitle"],
+                  string_contains: String(req.query.search),
+                },
+              },
+            ],
           }
         : {}),
       ...(req.query.packId
@@ -403,21 +579,40 @@ app.get(
         ? { difficulty: String(req.query.difficulty) }
         : {}),
     };
+    const paged = !!(req.query.page || req.query.limit);
+    const page = int(req.query.page, 1, 100000),
+      limit = int(req.query.limit, 10, 1000);
     const items = await db.question.findMany({
       where,
       include: includeQuestion,
-      orderBy: { createdAt: "desc" },
-      take: 1000,
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: paged ? (page - 1) * limit : 0,
+      take: paged ? limit : 1000,
     });
     const usage = await db.$queryRaw<
       { id: string; count: bigint }[]
     >`SELECT question->>'id' AS id, COUNT(*) AS count FROM "GameSession" s CROSS JOIN LATERAL jsonb_array_elements(s."state"->'questions') AS items(question) WHERE s.status='completed' AND s.purpose='game' AND (s."state"->'outcomes') ? (question->>'id') GROUP BY question->>'id'`;
     const counts = new Map(usage.map((row) => [row.id, Number(row.count)]));
-    res.json(items.map((q) => ({ ...q, usageCount: counts.get(q.id) ?? 0 })));
+    const rows = items.map((q) => ({
+      ...q,
+      usageCount: counts.get(q.id) ?? 0,
+    }));
+    res.json(
+      paged
+        ? {
+            items: rows,
+            total: await db.question.count({ where }),
+            page,
+            limit,
+          }
+        : rows,
+    );
   }),
 );
 async function writeQuestion(body: unknown, questionId?: string) {
-  const { answers, media, ...data } = questionSchema.parse(body);
+  const parsed = parseGameQuestion(body);
+  await validateQuestionMedia(parsed);
+  const { answers, media, ...data } = parsed;
   return db.question.upsert({
     where: { id: questionId ?? randomUUID() },
     create: {
@@ -434,6 +629,57 @@ async function writeQuestion(body: unknown, questionId?: string) {
     },
     include: includeQuestion,
   });
+}
+async function validateQuestionMedia(q: ReturnType<typeof parseGameQuestion>) {
+  const assets = await db.mediaAsset.findMany({
+    where: { id: { in: q.media.map((m) => m.mediaId) } },
+  });
+  for (const association of q.media) {
+    const asset = assets.find((a) => a.id === association.mediaId);
+    if (!asset || asset.archived)
+      throw Error("A selected media file is missing or archived.");
+    const kind =
+      association.role === "reveal"
+        ? "image"
+        : [
+              "name-the-tune",
+              "guess-the-voice",
+              "guess-the-song",
+              "sing-it-guess-it",
+            ].includes(q.gameId)
+          ? "audio"
+          : q.gameId === "guess-the-movie"
+            ? ["audio", "video", "image"].includes(String(q.metadata.mode))
+              ? String(q.metadata.mode)
+              : null
+            : null;
+    if (kind && !asset.mime.startsWith(kind + "/"))
+      throw Error(`Choose ${kind} media for this field.`);
+    await fs.access(path.join(storage, "media", asset.filename));
+    if (
+      association.role === "question" &&
+      /^(audio|video)\//.test(asset.mime) &&
+      [
+        q.metadata.start,
+        q.metadata.end,
+        q.metadata.stopTime,
+        q.metadata.continuationTime,
+      ].some((v) => v != null)
+    ) {
+      const duration = await mediaDuration(
+        path.join(storage, "media", asset.filename),
+      );
+      if (
+        [
+          q.metadata.start,
+          q.metadata.end,
+          q.metadata.stopTime,
+          q.metadata.continuationTime,
+        ].some((v) => typeof v === "number" && v > duration + 0.05)
+      )
+        throw Error("A playback timestamp is past the end of the recording.");
+    }
+  }
 }
 app.post(
   "/api/questions",
@@ -460,6 +706,10 @@ app.post(
   "/api/questions/import",
   route(async (req, res) => {
     const rows = z.array(questionSchema).min(1).max(500).parse(req.body);
+    for (const row of rows) {
+      parseGameQuestion(row);
+      await validateQuestionMedia(row);
+    }
     res.json(await Promise.all(rows.map((r) => writeQuestion(r))));
   }),
 );
@@ -469,7 +719,10 @@ app.get(
     res.json(
       await db.questionPack.findMany({
         include: {
-          items: { include: { question: true }, orderBy: { position: "asc" } },
+          items: {
+            include: { question: { include: includeQuestion } },
+            orderBy: { position: "asc" },
+          },
         },
       }),
     ),
@@ -565,13 +818,14 @@ const upload = multer({
   dest: path.join(storage, "imports"),
   limits: {
     files: 20,
-    fileSize: Number(process.env.MAX_UPLOAD_MB ?? 250) * 1024 * 1024,
+    fileSize: maxUploadMb * 1024 * 1024,
   },
 });
 const extensions: Record<string, string[]> = {
   "audio/mpeg": [".mp3"],
   "audio/wav": [".wav"],
   "audio/ogg": [".ogg"],
+  "audio/mp4": [".m4a"],
   "video/mp4": [".mp4"],
   "video/webm": [".webm"],
   "image/jpeg": [".jpg", ".jpeg"],
@@ -593,6 +847,7 @@ async function detectFile(file: string, ext: string) {
       b.subarray(8, 12).toString() === "WAVE",
     ".ogg": b.subarray(0, 4).toString() === "OggS",
     ".mp4": b.subarray(4, 8).toString() === "ftyp",
+    ".m4a": b.subarray(4, 8).toString() === "ftyp",
     ".webm": b.readUInt32BE(0) === 0x1a45dfa3,
     ".jpg": b[0] === 255 && b[1] === 216 && b[2] === 255,
     ".jpeg": b[0] === 255 && b[1] === 216 && b[2] === 255,
@@ -604,6 +859,61 @@ async function detectFile(file: string, ext: string) {
       b.subarray(8, 12).toString() === "WEBP",
   };
   return !!matches[ext];
+}
+const mediaMetadata = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(2000).optional(),
+  category: z.string().trim().min(1).max(100).optional(),
+  tags: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
+});
+const mediaDirectory = path.join(storage, "media");
+const discardMedia = (filename: string) =>
+  fs.unlink(path.join(mediaDirectory, filename)).catch((error) => {
+    if (error.code !== "ENOENT")
+      console.warn("Could not remove unused media", filename, error.code);
+  });
+async function identifyUpload(
+  file: Express.Multer.File,
+  audioOnly: boolean,
+  limit: number,
+) {
+  const ext = path.extname(file.originalname).toLowerCase();
+  const mime = Object.keys(extensions).find((m) => extensions[m].includes(ext));
+  if (
+    !mime ||
+    (audioOnly && !mime.startsWith("audio/")) ||
+    !(await detectFile(file.path, ext))
+  )
+    throw Error(
+      `Unsupported or invalid media: ${path.basename(file.originalname)}`,
+    );
+  if (file.size > limit)
+    throw Error(`The file exceeds the ${limit / 1024 ** 2} MB upload limit.`);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file.path)) hash.update(chunk);
+  return { mime, checksum: hash.digest("hex") };
+}
+async function prepareUpload(
+  file: Express.Multer.File,
+  mime: string,
+  limit: number,
+) {
+  const prepared = await prepareMedia(file.path, mime, mediaDirectory);
+  try {
+    if (prepared.size > limit)
+      throw Error(
+        "The processed file exceeds the upload limit. Choose a smaller recording.",
+      );
+    return {
+      ...prepared,
+      duration: mime.startsWith("audio/")
+        ? await mediaDuration(path.join(mediaDirectory, prepared.filename))
+        : null,
+    };
+  } catch (error) {
+    await discardMedia(prepared.filename);
+    throw error;
+  }
 }
 app.get(
   "/api/media",
@@ -617,64 +927,63 @@ app.get(
   ),
 );
 app.post(
-  "/api/media",
+  ["/api/media", "/api/event-audio/library"],
   upload.array("files", 20),
   route(async (req, res) => {
     const files = req.files as Express.Multer.File[];
     const result = [];
     try {
+      if (!files.length) throw Error("Select at least one media file.");
+      const audioOnly = req.path.startsWith("/api/event-audio");
+      const limit =
+        (audioOnly
+          ? (await audioUploadLimit(storage)).effectiveUploadMb
+          : maxUploadMb) *
+        1024 ** 2;
+      const metadata = mediaMetadata.parse({
+        name: req.body.name,
+        description: req.body.description,
+        category: req.body.category,
+        tags: req.body.tags
+          ? String(req.body.tags)
+              .split(",")
+              .map((tag) => tag.trim())
+              .filter(Boolean)
+          : [],
+      });
       for (const file of files) {
-        const ext = path.extname(file.originalname).toLowerCase();
-        const mime = Object.keys(extensions).find((m) =>
-          extensions[m].includes(ext),
-        );
-        if (!mime || !(await detectFile(file.path, ext)))
-          throw Error(
-            `Unsupported or invalid media: ${path.basename(file.originalname)}`,
-          );
-        const hash = createHash("sha256");
-        for await (const chunk of createReadStream(file.path))
-          hash.update(chunk);
-        const checksum = hash.digest("hex");
+        const { mime, checksum } = await identifyUpload(file, audioOnly, limit);
         const duplicate = await db.mediaAsset.findUnique({
           where: { checksum },
         });
         if (duplicate) {
-          await fs.unlink(file.path);
           result.push({ ...duplicate, duplicate: true });
           continue;
         }
-        const prepared = await prepareMedia(
-          file.path,
-          mime,
-          path.join(storage, "media"),
-        );
-        const { filename } = prepared;
-        if (
-          prepared.size >
-          Number(process.env.MAX_UPLOAD_MB ?? 250) * 1024 * 1024
-        ) {
-          await fs.unlink(path.join(storage, "media", prepared.filename));
-          throw Error(
-            "The processed media exceeds the configured size limit. Use a shorter or smaller source.",
-          );
-        }
+        const prepared = await prepareUpload(file, mime, limit);
         try {
-          result.push(
-            await db.mediaAsset.create({
+          const saved = await mediaWrite(async (tx) => {
+            const existing = await tx.mediaAsset.findUnique({
+              where: { checksum },
+            });
+            if (existing) return { ...existing, duplicate: true };
+            return tx.mediaAsset.create({
               data: {
-                filename,
-                name: path.basename(file.originalname),
-                mime: prepared.mime,
-                size: prepared.size,
+                ...prepared,
                 checksum,
-                category: String(req.body.category ?? "general").slice(0, 100),
-                tags: [],
+                name:
+                  metadata.name ??
+                  path.basename(file.originalname).slice(0, 200),
+                description: metadata.description,
+                category: metadata.category ?? "general",
+                tags: metadata.tags ?? [],
               },
-            }),
-          );
+            });
+          });
+          if ("duplicate" in saved) await discardMedia(prepared.filename);
+          result.push(saved);
         } catch (e) {
-          await fs.unlink(path.join(storage, "media", filename));
+          await discardMedia(prepared.filename);
           throw e;
         }
       }
@@ -685,47 +994,149 @@ app.post(
   }),
 );
 app.put(
+  "/api/event-audio/library/:id/file",
+  upload.single("file"),
+  route(async (req, res) => {
+    const file = req.file;
+    if (!file) throw Error("Choose an audio file to replace this recording.");
+    try {
+      const limit =
+        (await audioUploadLimit(storage)).effectiveUploadMb * 1024 ** 2;
+      const { mime, checksum } = await identifyUpload(file, true, limit);
+      const prepared = await prepareUpload(file, mime, limit);
+      try {
+        const { previous, saved } = await mediaWrite(async (tx) => {
+          const previous = await tx.mediaAsset.findUniqueOrThrow({
+            where: { id: id(req) },
+          });
+          if (!previous.mime.startsWith("audio/"))
+            throw Error("Choose an audio recording to replace.");
+          const duplicate = await tx.mediaAsset.findUnique({
+            where: { checksum },
+          });
+          if (duplicate?.id === previous.id)
+            return { previous, saved: previous };
+          if (duplicate)
+            throw Error(
+              `This recording already exists as "${duplicate.name}". Choose it from the library.`,
+            );
+          const refs = await audioReferences(tx, previous.id);
+          const duration = prepared.duration!;
+          const trimmedTracks = await tx.audioPlaylistTrack.count({
+            where: {
+              mediaId: previous.id,
+              OR: [
+                { start: { gte: duration } },
+                { end: { gt: duration + 0.05 } },
+              ],
+            },
+          });
+          if (
+            trimmedTracks ||
+            previous.start >= duration ||
+            (previous.end ?? 0) > duration + 0.05
+          )
+            throw Error(
+              "The replacement is too short for an existing cue. Adjust the cue before replacing it.",
+            );
+          if (refs.questions || refs.sessions) {
+            const previousDuration =
+              previous.duration ??
+              (await mediaDuration(
+                path.join(mediaDirectory, previous.filename),
+              ));
+            if (duration + 0.05 < previousDuration)
+              throw Error(
+                "This recording is in use by a question or session. Choose a replacement of equal or greater length.",
+              );
+          }
+          const saved = await tx.mediaAsset.update({
+            where: { id: previous.id },
+            data: { ...prepared, checksum },
+          });
+          return { previous, saved };
+        });
+        await discardMedia(
+          saved.filename === previous.filename
+            ? prepared.filename
+            : previous.filename,
+        );
+        if (saved.filename !== previous.filename)
+          io.emit("audio-asset-changed", saved.id);
+        res.json(saved);
+      } catch (error) {
+        await discardMedia(prepared.filename);
+        throw error;
+      }
+    } finally {
+      await fs.unlink(file.path).catch(() => {});
+    }
+  }),
+);
+app.put(
   "/api/media/:id",
-  route(async (req, res) =>
+  route(async (req, res) => {
+    const data = mediaMetadata
+      .extend({
+        archived: z.boolean().optional(),
+        volume: z.number().min(0).max(1).optional(),
+        start: z.number().min(0).optional(),
+        end: z.number().min(0).nullable().optional(),
+      })
+      .parse(req.body);
     res.json(
-      await db.mediaAsset.update({
-        where: { id: id(req) },
-        data: z
-          .object({
-            name: z.string().min(1).max(200).optional(),
-            category: z.string().max(100).optional(),
-            tags: z.array(z.string().max(80)).max(30).optional(),
-            archived: z.boolean().optional(),
-            volume: z.number().min(0).max(1).optional(),
-            start: z.number().min(0).optional(),
-            end: z.number().min(0).nullable().optional(),
-          })
-          .parse(req.body),
+      await mediaWrite(async (tx) => {
+        if (data.archived) {
+          const refs = await audioReferences(tx, id(req));
+          if (
+            refs.tracks ||
+            refs.buttons ||
+            refs.raffle ||
+            refs.settings ||
+            refs.games
+          )
+            throw Error(
+              "Remove references from Event Audio & Playlist or Settings before archiving this recording.",
+            );
+        }
+        return tx.mediaAsset.update({ where: { id: id(req) }, data });
       }),
-    ),
-  ),
+    );
+  }),
 );
 app.delete(
   "/api/media/:id",
   route(async (req, res) => {
-    const m = await db.mediaAsset.findUniqueOrThrow({
-      where: { id: id(req) },
-      include: { _count: { select: { questions: true } } },
+    const m = await mediaWrite(async (tx) => {
+      const asset = await tx.mediaAsset.findUniqueOrThrow({
+        where: { id: id(req) },
+      });
+      const refs = await audioReferences(tx, asset.id);
+      if (refs.settings || refs.games)
+        throw Error(
+          "This file is used by Sound & Feedback settings or Game defaults. Replace or reset that sound first.",
+        );
+      if (refs.questions || refs.sessions)
+        throw Error(
+          "Media is referenced by a question or game session. Reassign it in the question editor or replace the recording in place.",
+        );
+      if (
+        (await tx.player.count({ where: { pictureId: asset.id } })) ||
+        (await tx.team.count({ where: { logoId: asset.id } })) ||
+        (await tx.event.count({ where: { logoId: asset.id } }))
+      )
+        throw Error("This image is used by a player, team or event");
+      if (refs.tracks || refs.buttons || refs.raffle) {
+        if (req.query.detach !== "true")
+          throw Error(
+            "This recording is used by event audio. Review its references in Audio Library to remove them.",
+          );
+        await detachAudio(tx, asset.id);
+      }
+      return tx.mediaAsset.delete({ where: { id: asset.id } });
     });
-    const sessions = await db.gameSession.findMany({ select: { state: true } });
-    if (
-      (await db.player.count({ where: { pictureId: m.id } })) ||
-      (await db.team.count({ where: { logoId: m.id } })) ||
-      (await db.event.count({ where: { logoId: m.id } }))
-    )
-      throw Error("This image is used by a player, team or event");
-    if (
-      m._count.questions ||
-      sessions.some((s) => JSON.stringify(s.state).includes(m.id))
-    )
-      throw Error("Media is referenced by a question or historical session");
-    await fs.unlink(path.join(storage, "media", m.filename));
-    await db.mediaAsset.delete({ where: { id: m.id } });
+    await discardMedia(m.filename);
+    if (m.mime.startsWith("audio/")) io.emit("audio-asset-changed", m.id);
     res.json({ ok: true });
   }),
 );
@@ -735,7 +1146,11 @@ async function serveMedia(mediaId: string, res: express.Response) {
     "Content-Disposition",
     'inline; filename="clip' + path.extname(m.filename) + '"',
   );
-  res.sendFile(path.join(storage, "media", m.filename));
+  res.sendFile(m.filename, {
+    root: path.join(storage, "media"),
+    cacheControl: false,
+    headers: { "Cache-Control": "no-cache" },
+  });
 }
 const thumbnailJobs = new Map<string, Promise<unknown>>();
 app.get(
@@ -763,7 +1178,7 @@ app.get(
       }
       await job;
     }
-    res.sendFile(thumbnail);
+    res.sendFile(media.filename, { root: path.join(storage, "thumbnails") });
   }),
 );
 app.get(
@@ -790,6 +1205,8 @@ app.get(
     });
     const state = session.state as unknown as SessionState;
     const allowed =
+      state.config.correctSoundId === String(req.params.mediaId) ||
+      state.config.incorrectSoundId === String(req.params.mediaId) ||
       state.config.eventLogoId === String(req.params.mediaId) ||
       state.config.backgroundMusicId === String(req.params.mediaId) ||
       publicState(state, session.version).upcomingMedia.some(
@@ -853,19 +1270,28 @@ app.post(
   "/api/sessions",
   route(async (req, res) => {
     const body = sessionSchema.parse(req.body);
+    const soundRecord = await db.systemSetting.findUnique({
+      where: { key: "sound" },
+    });
+    const feedback = soundSettings(soundRecord?.value);
+    if (req.body.config?.volume == null)
+      body.config.volume = feedback.mediaVolume;
+    body.config = {
+      ...body.config,
+      ...Object.fromEntries(
+        gameSoundKeys.map((key) => [key, body.config[key] ?? feedback[key]]),
+      ),
+      effectsVolume: feedback.effectsVolume,
+      feedbackOverlays: feedback.feedbackOverlays,
+      feedbackDuration: feedback.feedbackDuration,
+      sound: body.config.sound && feedback.soundEffects,
+    };
     if (body.purpose === "game" && !body.questionIds.length)
       throw Error("Select at least one question");
     if (body.purpose === "picker" && body.gameId !== "flip-card-challenge")
       throw Error("Invalid picker configuration");
     body.config = gameModules[body.gameId].configSchema.parse(body.config);
-    if (body.config.backgroundMusicId) {
-      const asset = await db.mediaAsset.findUniqueOrThrow({
-        where: { id: body.config.backgroundMusicId },
-      });
-      if (!asset.mime.startsWith("audio/") || asset.archived)
-        throw Error("Background music must be an available audio asset");
-      await fs.access(path.join(storage, "media", asset.filename));
-    }
+    await validateAudio(db, storage, soundIds(body.config));
     const players = await db.player.findMany({
       where: { id: { in: body.playerIds }, archived: false },
     });
@@ -876,6 +1302,10 @@ app.post(
         })
       : null;
     if (event) {
+      if (
+        players.some((p) => !event.players.some((ep) => ep.playerId === p.id))
+      )
+        throw Error("Select participants from this event's player list");
       body.config.eventPoints =
         event.lineup.find((g) => g.gameId === body.gameId)?.eventPoints ?? 10;
       body.config.eventName = event.name;
@@ -961,6 +1391,14 @@ app.post(
       );
     for (const q of snapshots) {
       if (
+        body.gameId === "sing-it-guess-it" &&
+        ["lyrics", "lyrics-and-title"].includes(body.config.mode) &&
+        !isLyricsQuestion(q)
+      )
+        throw Error(
+          "This song needs visible lyrics, missing lyrics and a stop timestamp. Edit it in Game Resources first.",
+        );
+      if (
         (needsMedia ||
           ["audio", "video", "image"].includes(
             String(q.metadata.mode ?? ""),
@@ -1025,22 +1463,36 @@ app.post(
       targets,
       eligible.map((p) => ({ id: p.id, name: p.displayName })),
     );
-    const session = await db.gameSession.create({
-      data: {
-        gameId: body.gameId,
-        purpose: body.purpose,
-        eventId: body.eventId,
-        config: json(body.config),
-        state: json(state),
-        players: {
-          create: players.map((p) => ({
-            playerId: p.id,
-            displayName: p.displayName,
-            excluded: excluded.has(p.id),
-            teamId: teams.find((t) => t.playerIds.includes(p.id))?.id,
-          })),
+    const session = await mediaWrite(async (tx) => {
+      await validateAudio(tx, storage, soundIds(body.config));
+      const mediaIds = [
+        ...new Set(snapshots.flatMap((q) => q.media.map((m) => m.id))),
+      ];
+      if (
+        (await tx.mediaAsset.count({
+          where: { id: { in: mediaIds }, archived: false },
+        })) !== mediaIds.length
+      )
+        throw Error(
+          "A selected question recording changed during setup. Review question media and try again.",
+        );
+      return tx.gameSession.create({
+        data: {
+          gameId: body.gameId,
+          purpose: body.purpose,
+          eventId: body.eventId,
+          config: json(body.config),
+          state: json(state),
+          players: {
+            create: players.map((p) => ({
+              playerId: p.id,
+              displayName: p.displayName,
+              excluded: excluded.has(p.id),
+              teamId: teams.find((t) => t.playerIds.includes(p.id))?.id,
+            })),
+          },
         },
-      },
+      });
     });
     res.status(201).json(session);
   }),
@@ -1121,7 +1573,25 @@ app.post(
     );
   }),
 );
+let audioOwner: string | null = null;
 io.on("connection", (socket) => {
+  socket.on("audio-claim", (reply: unknown) => {
+    if (typeof reply !== "function") return;
+    if (audioOwner !== null && audioOwner !== socket.id) {
+      reply(false);
+      return;
+    }
+    audioOwner = socket.id;
+    reply(true);
+  });
+  const releaseAudio = () => {
+    if (audioOwner === socket.id) audioOwner = null;
+  };
+  socket.on("audio-release", releaseAudio);
+  socket.on("disconnect", releaseAudio);
+  socket.on("audio-emergency-stop", () =>
+    socket.broadcast.emit("audio-emergency-stop"),
+  );
   socket.on(
     "subscribe",
     async (payload: { sessionId: string; role: string }) => {
@@ -1207,12 +1677,33 @@ app.get(
 app.put(
   "/api/settings/:id",
   route(async (req, res) => {
-    const value = z
+    const value: Record<string, string | number | boolean | null> = z
       .record(
         z.string(),
         z.union([z.string().max(2000), z.number(), z.boolean(), z.null()]),
       )
       .parse(req.body);
+    if (id(req) === "sound") {
+      const sound = soundSettings(value);
+      const keys = [
+        sound.audioPlayShortcut,
+        sound.audioNextShortcut,
+        sound.audioStopShortcut,
+      ].filter(Boolean);
+      if (new Set(keys.map((key) => key.toLowerCase())).size !== keys.length)
+        throw Error("Choose distinct audio shortcuts.");
+      res.json(
+        await mediaWrite(async (tx) => {
+          await validateAudio(tx, storage, soundIds(sound));
+          return tx.systemSetting.upsert({
+            where: { key: "sound" },
+            create: { key: "sound", value: sound },
+            update: { value: sound },
+          });
+        }),
+      );
+      return;
+    }
     if (id(req) === "system") {
       const shortcuts = [
         "timerShortcut",
@@ -1263,7 +1754,10 @@ function pgTool(name: string, args: string[]): Promise<void> {
         PGPORT: url.port || "5432",
         PGUSER: decodeURIComponent(url.username),
         PGPASSWORD: decodeURIComponent(url.password),
-        PGDATABASE: url.pathname.slice(1),
+        PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
+        ...(url.searchParams.has("sslmode") && {
+          PGSSLMODE: url.searchParams.get("sslmode")!,
+        }),
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -1274,12 +1768,12 @@ function pgTool(name: string, args: string[]): Promise<void> {
       error += d.toString();
     });
     child.on("error", reject);
-    child.on("exit", (code) =>
+    child.on("close", (code) =>
       code === 0
         ? resolve()
         : reject(
             Error(
-              `PostgreSQL utility failed (${code}): ${error.replaceAll(decodeURIComponent(url.password), "[redacted]")}`,
+              `PostgreSQL utility failed (${code}): ${url.password ? error.replaceAll(decodeURIComponent(url.password), "[redacted]") : error}`,
             ),
           ),
     );
@@ -1287,9 +1781,16 @@ function pgTool(name: string, args: string[]): Promise<void> {
 }
 async function backup() {
   const name = `backup-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
-  const dir = path.join(storage, "backups", name);
+  const complete = path.join(storage, "backups", name);
+  const dir = complete + ".incomplete";
   await fs.mkdir(dir, { recursive: true });
-  await pgTool("pg_dump", ["-Fc", "-f", path.join(dir, "database.dump")]);
+  await pgTool("pg_dump", [
+    "-Fc",
+    "--no-privileges",
+    "--exclude-table=public._gamehub_installation",
+    "-f",
+    path.join(dir, "database.dump"),
+  ]);
   await fs.cp(path.join(storage, "media"), path.join(dir, "media"), {
     recursive: true,
   });
@@ -1298,24 +1799,65 @@ async function backup() {
     path.join(dir, "settings.json"),
     JSON.stringify(settings, null, 2),
   );
-  const manifest = await buildManifest(dir, name);
+  const manifest = await buildManifest(dir, name, await backupCompatibility());
   await fs.writeFile(
     path.join(dir, "manifest.json"),
     JSON.stringify(manifest, null, 2),
   );
+  await fs.rename(dir, complete);
   return manifest;
+}
+async function backupCompatibility() {
+  const [[version], migrations] = await Promise.all([
+    db.$queryRaw<
+      { version: number }[]
+    >`SELECT current_setting('server_version_num')::integer AS version`,
+    db.$queryRaw<
+      { migration_name: string }[]
+    >`SELECT migration_name FROM "_prisma_migrations"
+      WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name`,
+  ]);
+  return {
+    application: process.env.GAMEHUB_BUILD ?? "0.1.0",
+    postgresMajor: Math.floor(version.version / 10000),
+    migrations: migrations.map(({ migration_name }) => migration_name),
+  };
+}
+async function restoreMedia(
+  directory: string,
+  files: { path: string; sha256: string }[],
+) {
+  const additions = [];
+  for (const file of files) {
+    if (!file.path.startsWith("media/")) continue;
+    const target = path.join(storage, file.path);
+    const existing = await fs.lstat(target).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!existing) {
+      additions.push({ source: path.join(directory, file.path), target });
+    } else if (!existing.isFile() || (await checksum(target)) !== file.sha256) {
+      throw Error(
+        `Media conflict in ${file.path}. Restore into a separate GameHub installation.`,
+      );
+    }
+  }
+  for (const { source, target } of additions)
+    await fs.copyFile(source, target, fsConstants.COPYFILE_EXCL);
 }
 app.get(
   "/api/backups",
   route(async (_, res) => {
     const dirs = await fs.readdir(path.join(storage, "backups"));
     const manifests = await Promise.all(
-      dirs.map((d) =>
-        fs
-          .readFile(path.join(storage, "backups", d, "manifest.json"), "utf8")
-          .then(JSON.parse)
-          .catch(() => null),
-      ),
+      dirs
+        .filter((d) => backupName.safeParse(d).success)
+        .map((d) =>
+          fs
+            .readFile(path.join(storage, "backups", d, "manifest.json"), "utf8")
+            .then(JSON.parse)
+            .catch(() => null),
+        ),
     );
     res.json(manifests.filter(Boolean));
   }),
@@ -1331,7 +1873,7 @@ app.post(
   "/api/backups/:id/validate",
   route(async (req, res) => {
     const dir = path.join(storage, "backups", backupName.parse(id(req)));
-    const manifest = await validateManifest(dir);
+    const manifest = await validateManifest(dir, await backupCompatibility());
     await pgTool("pg_restore", ["--list", path.join(dir, "database.dump")]);
     res.json({ valid: true, manifest });
   }),
@@ -1344,22 +1886,23 @@ app.post(
         throw Error("Explicit restore confirmation required");
       const name = backupName.parse(id(req));
       const dir = path.join(storage, "backups", name);
-      await validateManifest(dir);
+      const manifest = await validateManifest(dir, await backupCompatibility());
       await pgTool("pg_restore", ["--list", path.join(dir, "database.dump")]);
       const safety = await backup();
+      await restoreMedia(dir, manifest.files);
       await pgTool("pg_restore", [
         "--clean",
         "--if-exists",
         "--no-owner",
+        "--no-privileges",
         "--exit-on-error",
         "--single-transaction",
         "-d",
-        new URL(process.env.DATABASE_URL!).pathname.slice(1),
+        decodeURIComponent(
+          new URL(process.env.DATABASE_URL!).pathname.slice(1),
+        ),
         path.join(dir, "database.dump"),
       ]);
-      await fs.cp(path.join(dir, "media"), path.join(storage, "media"), {
-        recursive: true,
-      });
       await recoverSessions();
       res.json({ ok: true, recoveryBackup: safety.name });
     }),
@@ -1388,7 +1931,7 @@ app.get("/{*path}", (req, res) => {
     res.status(404).json({ error: "Endpoint not found" });
     return;
   }
-  res.sendFile(path.resolve("apps/web/dist/index.html"));
+  res.sendFile("index.html", { root: path.dirname(frontend) });
 });
 app.use(
   (
@@ -1418,11 +1961,6 @@ app.use(
     res.status(code).json({ error });
   },
 );
-await Promise.all(
-  ["media", "imports", "backups", "exports", "thumbnails"].map((d) =>
-    fs.mkdir(path.join(storage, d), { recursive: true }),
-  ),
-);
 let checkingTimers = false;
 setInterval(async () => {
   if (!applicationReady || checkingTimers || maintenance) return;
@@ -1433,8 +1971,8 @@ setInterval(async () => {
     });
     for (const session of sessions) {
       const state = session.state as unknown as SessionState;
-      if (state.timer.deadline === null || state.timer.deadline > Date.now())
-        continue;
+      const automatic = automaticCommand(state);
+      if (!automatic) continue;
       await db.$transaction(
         async (tx) => {
           const current = await tx.gameSession.findUniqueOrThrow({
@@ -1446,7 +1984,7 @@ setInterval(async () => {
             {
               id: randomUUID(),
               version: current.version,
-              type: "timer-expired",
+              type: automatic,
             },
           );
           const updated = await tx.gameSession.updateMany({
@@ -1460,9 +1998,9 @@ setInterval(async () => {
           if (updated.count)
             await tx.sessionCommand.create({
               data: {
-                id: `expiry:${current.id}:${state.timer.deadline}`,
+                id: `${automatic}:${current.id}:${current.version}`,
                 sessionId: current.id,
-                type: "timer-expired",
+                type: automatic,
                 payload: { deadline: state.timer.deadline },
               },
             });
@@ -1476,10 +2014,24 @@ setInterval(async () => {
   } finally {
     checkingTimers = false;
   }
-}, 500).unref();
-const host = process.env.HOST ?? "127.0.0.1";
-if (!["127.0.0.1", "localhost"].includes(host))
-  throw Error("GameHub must bind to localhost");
+}, 100).unref();
+let databaseLock: Awaited<ReturnType<typeof claimDatabase>> | undefined;
+let stopping = false;
+async function shutdown(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  applicationReady = false;
+  while (maintenance || checkingTimers || activeWrites > 0)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise<void>((resolve) => {
+    void io.close(() => resolve());
+    server.closeIdleConnections();
+  });
+  await Promise.allSettled([db.$disconnect(), databaseLock?.end()]);
+  process.exit(code);
+}
+process.once("SIGINT", () => void shutdown());
+process.once("SIGTERM", () => void shutdown());
 server.on("error", (error: NodeJS.ErrnoException) => {
   console.error(
     error.code === "EADDRINUSE"
@@ -1490,13 +2042,30 @@ server.on("error", (error: NodeJS.ErrnoException) => {
 });
 server.listen(port, host, async () => {
   try {
-    await recoverSessions();
-  } catch {
-    console.warn(
-      "Database not ready. Apply migrations and seed before using GameHub.",
+    await Promise.all(
+      ["media", "imports", "backups", "exports", "thumbnails"].map((dir) =>
+        fs.mkdir(path.join(storage, dir), { recursive: true }),
+      ),
     );
-  } finally {
+    const probe = path.join(storage, "media", `.write-check-${randomUUID()}`);
+    await fs.writeFile(probe, "", { flag: "wx" });
+    await fs.unlink(probe);
+    databaseLock = await claimDatabase(() => {
+      console.error(
+        "Lost the database connection. Restart after PostgreSQL is available.",
+      );
+      void shutdown(1);
+    });
+    await recoverSessions();
     applicationReady = true;
+    console.log(`GameHub API: http://${host}:${port}`);
+  } catch (error) {
+    const detail =
+      error instanceof Error &&
+      /^(Another GameHub|The database does not match)/.test(error.message)
+        ? error.message
+        : "Startup failed. Check PostgreSQL credentials, migrations, and storage permissions.";
+    console.error(detail);
+    await shutdown(1);
   }
-  console.log(`GameHub API: http://localhost:${port}`);
 });

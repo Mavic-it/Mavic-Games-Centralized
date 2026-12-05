@@ -1,6 +1,13 @@
 import { gameModules } from "../../shared/src/games";
 import { randomInt } from "node:crypto";
 import { mediaOptionsSchema } from "../../shared/src";
+import {
+  answerTimerSeconds,
+  applyLyricsCommand,
+  lyricsCutoff,
+  lyricsGame,
+} from "./lyrics";
+import { publicPrompts } from "../../shared/src/game-resources";
 import type {
   Command,
   GameConfig,
@@ -70,6 +77,14 @@ export function initialState(
     },
     clue: false,
     singer: "",
+    henyo:
+      gameId === "pinoy-henyo"
+        ? {
+            guesserId: pool[0]?.id ?? "",
+            responderId: pool[1]?.id ?? "",
+            wordVisible: config.henyoShowWord ?? true,
+          }
+        : undefined,
     picker: { pool, selected: [], accepted: [] },
     log: [],
     undo: [],
@@ -87,7 +102,14 @@ function resetQuestion(s: SessionState) {
   s.bank = 0;
   s.roundAwarded = false;
   s.phase = "face-off";
-  s.timer = { remaining: (q?.timer ?? s.config.timer) * 1000, deadline: null };
+  s.performance = lyricsGame(s) ? { stage: "listening" } : undefined;
+  if (s.henyo) s.henyo.response = undefined;
+  if (s.gameId === "family-feud")
+    s.config.multiplier =
+      q?.metadata.roundMultiplier ??
+      s.config.roundMultipliers?.[s.index] ??
+      s.config.multiplier;
+  s.timer = { remaining: answerTimerSeconds(s) * 1000, deadline: null };
   s.media = {
     ...s.media,
     status: "stopped",
@@ -153,6 +175,12 @@ export function applyCommand(
   switch (c.type) {
     case "start":
     case "resume":
+      if (c.type === "start" && s.gameId === "family-feud")
+        s.config.multiplier =
+          q?.metadata.roundMultiplier ??
+          s.config.roundMultipliers?.[s.index] ??
+          s.config.multiplier;
+      if (lyricsGame(s)) s.performance ??= { stage: "listening" };
       s.status = "playing";
       s.screen =
         c.type === "start" &&
@@ -176,9 +204,14 @@ export function applyCommand(
       s.screen = "gameplay";
       break;
     case "timer-start":
+      if (
+        lyricsGame(s) &&
+        (s.performance?.stage ?? "listening") === "listening"
+      )
+        throw Error("The answer timer starts when the song stops.");
       if (s.status !== "playing") throw Error("Start or resume the game first");
       if (s.timer.deadline !== null) throw Error("Timer already running");
-      if ((q?.timer ?? s.config.timer) === 0) throw Error("Timer disabled");
+      if (answerTimerSeconds(s) === 0) throw Error("Timer disabled");
       s.timer.deadline = now + s.timer.remaining;
       break;
     case "timer-pause":
@@ -186,7 +219,7 @@ export function applyCommand(
       break;
     case "timer-reset":
       s.timer = {
-        remaining: (q?.timer ?? s.config.timer) * 1000,
+        remaining: answerTimerSeconds(s) * 1000,
         deadline: null,
       };
       break;
@@ -198,8 +231,9 @@ export function applyCommand(
         pause();
         s.status = "paused";
       }
-      if (s.config.expirationAction === "reveal") s.revealed = true;
-      s.cue = { kind: "incorrect", at: now };
+      if (s.config.expirationAction === "reveal" && !lyricsGame(s))
+        s.revealed = true;
+      s.cue = { kind: "time-up", at: now, id: c.id };
       break;
     case "timer-adjust": {
       const amount = Number(c.value);
@@ -210,6 +244,8 @@ export function applyCommand(
       break;
     }
     case "active":
+      if (lyricsGame(s) && s.performance?.targetId && !s.outcomes[q.id])
+        throw Error("Finish both answers before changing players.");
       if (!s.targets.some((t) => t.id === c.value))
         throw Error("Unknown player or team");
       if (s.gameId === "pinoy-henyo" && s.active !== c.value)
@@ -228,6 +264,83 @@ export function applyCommand(
         throw Error("Singer is not eligible");
       s.singer = String(c.value);
       break;
+    case "henyo-roles": {
+      if (
+        s.gameId !== "pinoy-henyo" ||
+        !Array.isArray(c.value) ||
+        c.value.length !== 2 ||
+        c.value[0] === c.value[1] ||
+        c.value.some((id) => !s.picker.pool.some((p) => p.id === id))
+      )
+        throw Error("Choose two different included players.");
+      s.henyo = {
+        ...s.henyo,
+        guesserId: c.value[0],
+        responderId: c.value[1],
+        wordVisible: s.henyo?.wordVisible ?? true,
+      };
+      const guesserId = c.value[0];
+      const guesserTarget = s.targets.find((t) =>
+        t.members.some((m) => m.id === guesserId),
+      );
+      if (guesserTarget) s.active = guesserTarget.id;
+      break;
+    }
+    case "henyo-word":
+      if (s.gameId !== "pinoy-henyo" || typeof c.value !== "boolean")
+        throw Error("Word visibility is only available in Pinoy Henyo.");
+      s.henyo = {
+        guesserId: s.picker.pool[0]?.id ?? "",
+        responderId: s.picker.pool[1]?.id ?? "",
+        ...s.henyo,
+        wordVisible: c.value,
+      };
+      if (!c.value) {
+        s.revealed = false;
+        s.revealedTitle = false;
+      }
+      break;
+    case "henyo-response":
+      if (
+        s.gameId !== "pinoy-henyo" ||
+        !["Oo", "Hindi", "Pwede"].includes(String(c.value))
+      )
+        throw Error("Choose Oo, Hindi or Pwede.");
+      s.henyo = {
+        guesserId: "",
+        responderId: "",
+        wordVisible: true,
+        ...s.henyo,
+        response: String(c.value),
+      };
+      break;
+    case "henyo-next-player": {
+      if (s.gameId !== "pinoy-henyo" || s.picker.pool.length < 2)
+        throw Error("Pinoy Henyo needs two included players.");
+      const i = s.picker.pool.findIndex((p) => p.id === s.henyo?.guesserId);
+      const guesser = s.picker.pool[(i + 1) % s.picker.pool.length];
+      const responder = s.picker.pool[(i + 2) % s.picker.pool.length];
+      s.henyo = {
+        guesserId: guesser.id,
+        responderId: responder.id,
+        wordVisible: s.henyo?.wordVisible ?? true,
+      };
+      s.active =
+        s.targets.find((t) => t.members.some((p) => p.id === guesser.id))?.id ??
+        s.active;
+      if (s.outcomes[q.id]) {
+        const next = s.questions.findIndex((v) => !s.outcomes[v.id]);
+        if (next < 0) throw Error("No unused words remain.");
+        s.index = next;
+        resetQuestion(s);
+      }
+      s.revealed = false;
+      s.timer = {
+        remaining: (q?.timer ?? s.config.timer) * 1000,
+        deadline: null,
+      };
+      break;
+    }
     case "next":
     case "skip":
       if (c.type === "skip" && q && !s.outcomes[q.id])
@@ -264,6 +377,17 @@ export function applyCommand(
     case "reveal-title":
       s.revealedTitle = true;
       break;
+    case "media-cutoff":
+    case "song-continue":
+    case "reveal-lyrics":
+    case "lyrics-correct":
+    case "lyrics-incorrect":
+    case "title-correct":
+    case "title-incorrect": {
+      const points = applyLyricsCommand(s, c, now);
+      if (points !== undefined) award(points);
+      break;
+    }
     case "reveal-artist":
       s.revealedArtist = true;
       break;
@@ -274,6 +398,8 @@ export function applyCommand(
       s.clue = true;
       break;
     case "correct":
+      if (lyricsGame(s))
+        throw Error("Use Correct lyrics or Correct song title for this song.");
       if (s.gameId === "flip-card-challenge" && s.screen !== "gameplay")
         throw Error("Select a card before scoring");
       if (s.gameId === "family-feud")
@@ -283,9 +409,14 @@ export function applyCommand(
       s.revealed = true;
       break;
     case "incorrect":
+      if (lyricsGame(s))
+        throw Error("Use the lyrics or song title controls for this song.");
       if (s.gameId === "family-feud") {
+        if (s.roundAwarded || s.strikes >= s.config.maxStrikes)
+          throw Error("The strike limit has been reached.");
         s.strikes = Math.min(s.config.maxStrikes, s.strikes + 1);
-        if (s.strikes === s.config.maxStrikes) s.phase = "steal";
+        if (s.strikes === s.config.maxStrikes)
+          s.phase = s.config.allowSteal === false ? "award" : "steal";
       } else {
         settle("incorrect");
         award(-s.config.penalty);
@@ -328,8 +459,15 @@ export function applyCommand(
       s.tiles = q.answers.map((_, i) => i);
       break;
     case "strike":
+      if (
+        s.gameId !== "family-feud" ||
+        s.roundAwarded ||
+        s.strikes >= s.config.maxStrikes
+      )
+        throw Error("No more strikes can be added.");
       s.strikes = Math.min(s.config.maxStrikes, s.strikes + 1);
-      if (s.strikes === s.config.maxStrikes) s.phase = "steal";
+      if (s.strikes === s.config.maxStrikes)
+        s.phase = s.config.allowSteal === false ? "award" : "steal";
       break;
     case "remove-strike":
       s.strikes = Math.max(0, s.strikes - 1);
@@ -342,6 +480,8 @@ export function applyCommand(
       s.phase = "play";
       break;
     case "steal":
+      if (s.config.allowSteal === false)
+        throw Error("Stealing is disabled for this game.");
       s.phase = "steal";
       s.active = s.targets.find((t) => t.id !== s.active)?.id ?? s.active;
       break;
@@ -402,15 +542,27 @@ export function applyCommand(
       s.media = { ...s.media, status: "stopped", position: 0, changedAt: now };
       break;
     }
+    case "media-replay":
     case "media-play":
+      if (s.status !== "playing")
+        throw Error("Start or resume the game before playing media.");
       if (!q.media.some((m) => m.role === "question"))
         throw Error("This question needs a local media upload");
+      if (lyricsGame(s) && s.media.status === "stopped")
+        s.performance = { ...s.performance, stage: "listening" };
       s.media = {
         ...s.media,
         status: "playing",
-        position: s.media.status === "paused" ? s.media.position : 0,
+        position:
+          c.type !== "media-replay" && s.media.status === "paused"
+            ? s.media.position
+            : 0,
         changedAt: now,
       };
+      if (lyricsGame(s) && (c.type === "media-replay" || !s.performance)) {
+        s.performance = { ...s.performance, stage: "listening" };
+        s.timer = { ...s.timer, deadline: null };
+      }
       break;
     case "media-pause":
       if (s.media.status === "playing")
@@ -473,11 +625,47 @@ export function applyCommand(
     if (!["correct", "incorrect", "applause"].includes(String(c.value)))
       throw Error("Unknown sound");
     s.cue = { kind: String(c.value), at: now };
-  } else if (["correct", "reveal-tile"].includes(c.type))
-    s.cue = { kind: "correct", at: now };
-  else if (["incorrect", "strike"].includes(c.type))
-    s.cue = { kind: "incorrect", at: now };
-  else if (c.type === "end") s.cue = { kind: "applause", at: now };
+  } else if (
+    [
+      "correct",
+      "reveal-tile",
+      "lyrics-correct",
+      "title-correct",
+      "steal-success",
+    ].includes(c.type)
+  )
+    s.cue = {
+      kind: "correct",
+      at: now,
+      id: c.id,
+      feedback: true,
+      points: score?.delta,
+    };
+  else if (
+    [
+      "incorrect",
+      "strike",
+      "lyrics-incorrect",
+      "title-incorrect",
+      "steal-fail",
+    ].includes(c.type)
+  )
+    s.cue = {
+      kind: "incorrect",
+      at: now,
+      id: c.id,
+      feedback: true,
+      points: score?.delta,
+    };
+  else if (c.type === "end") s.cue = { kind: "victory", at: now, id: c.id };
+  else if (c.type === "start")
+    s.cue = { kind: "game-start", at: now, id: c.id };
+  else if (
+    c.type === "award-round" ||
+    c.type === "next" ||
+    c.type === "henyo-next-player"
+  )
+    s.cue = { kind: "round", at: now, id: c.id };
   s.log = [`${new Date(now).toISOString()} · ${c.type}`, ...s.log].slice(
     0,
     100,
@@ -495,7 +683,11 @@ export function publicState(
     s.gameId === "pinoy-henyo" &&
     s.status === "playing" &&
     s.screen === "gameplay";
-  const show = s.revealed || s.revealedTitle || henyo;
+  const lyrics = lyricsGame(s);
+  const show =
+    s.revealed ||
+    (!lyrics && s.revealedTitle) ||
+    (henyo && (s.henyo?.wordVisible ?? true));
   const answer =
     s.revealedTitle && !s.revealed
       ? q?.answers.map((a) => a.text).join(" / ")
@@ -519,6 +711,29 @@ export function publicState(
     targets: s.targets,
     active: s.active,
     singer: s.picker.pool.find((p) => p.id === s.singer)?.name ?? "",
+    henyo:
+      s.gameId === "pinoy-henyo"
+        ? {
+            guesser:
+              s.picker.pool.find((p) => p.id === s.henyo?.guesserId)?.name ??
+              "",
+            responder:
+              s.picker.pool.find((p) => p.id === s.henyo?.responderId)?.name ??
+              "",
+            wordVisible: s.henyo?.wordVisible ?? true,
+            response: s.henyo?.response ?? null,
+          }
+        : null,
+    performance: lyrics
+      ? {
+          stage: s.performance?.stage ?? "listening",
+          stopPosition: lyricsCutoff(s),
+          before: q.metadata.lyricsBefore as string,
+          missing: s.revealed ? q.answers[0]?.text : null,
+          songTitle: s.revealedTitle ? (q.metadata.songTitle as string) : null,
+          titleGuessing: s.config.mode === "lyrics-and-title",
+        }
+      : null,
     strikes: s.strikes,
     bank: s.bank,
     phase: s.phase,
@@ -528,6 +743,11 @@ export function publicState(
     volume: s.config.volume,
     clipDuration: s.config.clipDuration,
     sound: s.config.sound,
+    effectsVolume: s.config.effectsVolume ?? 0.8,
+    correctSoundId: s.config.correctSoundId ?? null,
+    incorrectSoundId: s.config.incorrectSoundId ?? null,
+    feedbackOverlays: s.config.feedbackOverlays ?? true,
+    feedbackDuration: s.config.feedbackDuration ?? 1.5,
     backgroundMusicId: s.config.backgroundMusicId ?? null,
     backgroundVolume: s.config.backgroundVolume ?? 0.15,
     cue: s.cue ?? null,
@@ -544,8 +764,22 @@ export function publicState(
     question:
       q && !(s.gameId === "flip-card-challenge" && s.screen === "board")
         ? {
-            text: s.gameId === "pinoy-henyo" ? "Secret word" : q.text,
-            category: q.category,
+            text:
+              publicPrompts[s.gameId] &&
+              !(
+                s.gameId === "guess-the-movie" &&
+                ["text", "emoji"].includes(String(q.metadata.mode ?? "text"))
+              )
+                ? publicPrompts[s.gameId]!
+                : q.text,
+            category: [
+              "name-the-tune",
+              "guess-the-voice",
+              "guess-the-song",
+              "sing-it-guess-it",
+            ].includes(s.gameId)
+              ? ""
+              : q.category,
             clue: s.clue ? q.clue : null,
             answer: show ? answer : null,
             artist: s.revealed || s.revealedArtist ? q.metadata.artist : null,
@@ -616,3 +850,20 @@ export function recover(s: SessionState, now = Date.now()): SessionState {
   return result;
 }
 export type PublicState = ReturnType<typeof publicState>;
+export function automaticCommand(
+  s: SessionState,
+  now = Date.now(),
+): "media-cutoff" | "timer-expired" | null {
+  if (s.status !== "playing") return null;
+  const cutoff = lyricsCutoff(s);
+  if (
+    cutoff != null &&
+    (s.performance?.stage ?? "listening") === "listening" &&
+    s.media.status === "playing" &&
+    s.media.position + (now - s.media.changedAt) / 1000 >= cutoff
+  )
+    return "media-cutoff";
+  return s.timer.deadline != null && s.timer.deadline <= now
+    ? "timer-expired"
+    : null;
+}

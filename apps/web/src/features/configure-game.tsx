@@ -1,5 +1,14 @@
-import { ChevronLeft, Play, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  ArrowUpRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  Circle,
+  Gamepad2,
+  Play,
+  UsersRound,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   useNavigate,
@@ -9,259 +18,395 @@ import {
 import {
   configSchema,
   registry,
+  type GameConfig,
   type GameId,
 } from "../../../../packages/shared/src";
-import { Badge, Empty, ErrorBox, Field, PageTitle } from "../components/common";
+import {
+  Badge,
+  Empty,
+  ErrorBox,
+  Field,
+  Loading,
+  PageTitle,
+} from "../components/common";
 import { Button } from "../components/ui/button";
-import { act, send, useData } from "../lib";
-import { GameArt } from "../pages-dashboard";
+import { queryClient, send, useData, useUI } from "../lib";
+import { isLyricsQuestion } from "../../../../packages/shared/src/game-resources";
+import { soundSettings } from "../../../../packages/shared/src/sound-settings";
+import { SetupAdvanced } from "./setup-advanced";
+import { SetupPlayers, SetupQuestions, SetupTeams } from "./game-setup-dialogs";
+import { GameGuide, modeLabel } from "./game-flow";
+
+type TeamDraft = {
+  id: string;
+  name: string;
+  color: string;
+  playerIds: string[];
+};
+const newTeam = (i: number): TeamDraft => ({
+  id: crypto.randomUUID(),
+  name: `Team ${String.fromCharCode(65 + i)}`,
+  color: ["#a78bfa", "#52c7a9", "#f0b85b", "#f38bb4"][i % 4],
+  playerIds: [],
+});
+function needsMedia(gameId: GameId, mode: string, question: any) {
+  return (
+    registry[gameId].media ||
+    ["audio", "video", "image", "instrumental", "continue-singing"].includes(
+      mode,
+    ) ||
+    ["audio", "video", "image"].includes(question.metadata?.mode)
+  );
+}
+function questionReady(gameId: GameId, mode: string, question: any) {
+  if (
+    gameId === "sing-it-guess-it" &&
+    ["lyrics", "lyrics-and-title"].includes(mode) &&
+    !isLyricsQuestion(question)
+  )
+    return false;
+  return (
+    !needsMedia(gameId, mode, question) ||
+    question.media.some((m: any) => m.role === "question" && !m.media?.archived)
+  );
+}
 export function Configure() {
   const { gameId } = useParams();
-  const g = registry[gameId as GameId];
   const [params] = useSearchParams();
   const eventId = params.get("event") ?? undefined;
-  const { data: games } = useData("/games");
-  const { data: globalSettings } = useData("/settings");
-  const { data: players } = useData("/players?limit=1000");
-  const { data: questions, error } = useData(`/questions?gameId=${gameId}`);
+  if (!registry[gameId as GameId])
+    return <Empty title="Unknown game" text="Choose a game from Games." />;
+  return (
+    <GameSetup
+      key={`${gameId}-${eventId}`}
+      gameId={gameId as GameId}
+      eventId={eventId}
+    />
+  );
+}
+function GameSetup({ gameId, eventId }: { gameId: GameId; eventId?: string }) {
+  const g = registry[gameId];
+  const navigate = useNavigate();
+  const { data: games, error: gamesError } = useData("/games");
+  const { data: settings, error: settingsError } = useData("/settings");
+  const { data: players, error: playersError } = useData("/players?limit=1000");
+  const { data: questions, error: questionsError } = useData(
+    `/questions?gameId=${gameId}`,
+  );
   const { data: packs } = useData("/question-packs");
-  const { data: events } = useData("/events");
+  const { data: events, error: eventsError } = useData("/events");
   const { data: templates } = useData("/teams");
   const { data: media } = useData("/media");
   const [config, setConfig] = useState(
-    configSchema.parse({
-      timer: g?.timer,
-      rounds: g?.rounds,
-      mode: g?.modes[0],
-    }),
+    configSchema.parse({ timer: g.timer, rounds: g.rounds, mode: g.modes[0] }),
   );
   const [ids, setIds] = useState<string[]>([]);
   const [excluded, setExcluded] = useState<string[]>([]);
   const [questionIds, setQuestionIds] = useState<string[]>([]);
-  const [teamCount, setTeamCount] = useState(g?.id === "family-feud" ? 2 : 0);
+  const [packId, setPackId] = useState("");
+  const [teamCount, setTeamCount] = useState(gameId === "family-feud" ? 2 : 0);
   const [teamMode, setTeamMode] = useState("random");
-  const [teams, setTeams] = useState<any[]>([
-    {
-      id: crypto.randomUUID(),
-      name: "Team A",
-      color: "#a78bfa",
-      playerIds: [],
-    },
-    {
-      id: crypto.randomUUID(),
-      name: "Team B",
-      color: "#52c7a9",
-      playerIds: [],
-    },
-  ]);
+  const [teams, setTeams] = useState<TeamDraft[]>([newTeam(0), newTeam(1)]);
   const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
+  const [issue, setIssue] = useState("");
+  const [dialog, setDialog] = useState<
+    "players" | "questions" | "teams" | "guide" | null
+  >(null);
+  const initialized = useRef({
+    config: false,
+    players: false,
+    questions: false,
+  });
+  const event = events?.find((e: any) => e.id === eventId);
   useEffect(() => {
-    const v = games?.find((v: any) => v.id === gameId);
-    if (v)
+    if (!initialized.current.config && games && settings) {
+      const defaults = games.find((v: any) => v.id === gameId)?.settings;
       setConfig(
         configSchema.parse({
-          ...v.settings,
-          ...(globalSettings?.display ?? {}),
-          ...(globalSettings?.sound
-            ? {
-                volume: globalSettings.sound.volume,
-                sound: globalSettings.sound.soundEffects,
-              }
-            : {}),
+          ...defaults,
+          useQuestionPoints:
+            gameId === "family-feud"
+              ? (defaults?.useQuestionPoints ?? true)
+              : false,
+          mode: g.modes.includes(defaults?.mode) ? defaults.mode : g.modes[0],
+          ...settings.display,
+          volume: soundSettings(settings.sound).mediaVolume,
+          sound:
+            (settings.sound?.soundEffects ?? true) && (defaults?.sound ?? true),
         }),
       );
-  }, [games, gameId, globalSettings]);
+      initialized.current.config = true;
+    }
+  }, [games, settings, gameId]);
   useEffect(() => {
-    if (questions) setQuestionIds(questions.map((q: any) => q.id));
-  }, [questions]);
-  useEffect(() => {
-    if (players) {
-      setIds(players.items.map((p: any) => p.id));
-      const ev = events?.find((e: any) => e.id === eventId);
+    if (!initialized.current.players && players && (!eventId || events)) {
+      setIds(
+        eventId
+          ? players.items
+              .filter((p: any) =>
+                event?.players.some((ep: any) => ep.playerId === p.id),
+              )
+              .map((p: any) => p.id)
+          : players.items.map((p: any) => p.id),
+      );
       setExcluded(
-        ev?.players
+        event?.players
           .filter((p: any) => p.excluded)
           .map((p: any) => p.playerId) ?? [],
       );
+      initialized.current.players = true;
     }
-  }, [players, events, eventId]);
-  if (!g) return <Empty title="Unknown game" />;
-  const update = (key: string, value: any) =>
-    setConfig({ ...config, [key]: value });
+  }, [players, events, event, eventId]);
+  useEffect(() => {
+    if (!initialized.current.questions && questions && games && settings) {
+      const savedMode = games.find((v: any) => v.id === gameId)?.settings.mode;
+      const mode = g.modes.includes(savedMode) ? savedMode : g.modes[0];
+      setQuestionIds(
+        questions
+          .filter((q: any) => questionReady(gameId, mode, q))
+          .slice(0, 100)
+          .map((q: any) => q.id),
+      );
+      initialized.current.questions = true;
+    }
+  }, [questions, games, settings, gameId, g]);
+  const update = (key: keyof GameConfig, value: unknown) =>
+    setConfig((current) => ({ ...current, [key]: value }));
+  const availablePlayers =
+    players?.items.filter(
+      (p: any) =>
+        !eventId || event?.players.some((ep: any) => ep.playerId === p.id),
+    ) ?? [];
+  const eligibleIds = ids.filter((id) => !excluded.includes(id));
+  const selectedQuestions =
+    questions?.filter((q: any) => questionIds.includes(q.id)) ?? [];
+  const missingMedia = selectedQuestions.some(
+    (q: any) => !questionReady(gameId, config.mode, q),
+  );
+  const error =
+    gamesError ||
+    settingsError ||
+    playersError ||
+    questionsError ||
+    (eventId && eventsError);
+  if (error) return <ErrorBox error={error} />;
+  if (!games || !settings || !players || !questions || (eventId && !events))
+    return <Loading />;
+  if (eventId && !event)
+    return (
+      <Empty
+        title="Event not found"
+        text="Return to Events and choose an event."
+      />
+    );
+  const start = async () => {
+    setBusy(true);
+    setIssue("");
+    let session: any;
+    try {
+      session = await send("/sessions", {
+        gameId,
+        eventId,
+        config: configSchema.parse(config),
+        playerIds: ids,
+        excludedIds: excluded,
+        questionIds,
+        randomTeams: teamMode === "random" ? teamCount : 0,
+        teams: teamCount
+          ? teams.slice(0, teamCount).map((t) => ({
+              ...t,
+              playerIds: t.playerIds.filter((id) => eligibleIds.includes(id)),
+            }))
+          : [],
+      });
+    } catch (e) {
+      setIssue((e as Error).message);
+      setBusy(false);
+      return;
+    }
+    try {
+      await send(`/sessions/${session.id}/commands`, {
+        id: crypto.randomUUID(),
+        version: session.version,
+        type: "start",
+      });
+    } catch {
+      useUI
+        .getState()
+        .notify(
+          "Your game was saved. Press Start game in the controller to begin.",
+        );
+    }
+    void queryClient.invalidateQueries();
+    navigate(`/play/${session.id}`);
+  };
+  const numberField = (
+    key: keyof GameConfig,
+    label: string,
+    min = 0,
+    max = 10000,
+  ) => (
+    <Field label={label} key={key}>
+      <input
+        required
+        type="number"
+        min={min}
+        max={max}
+        step={key === "volume" || key === "backgroundVolume" ? ".05" : "1"}
+        value={config[key] as number}
+        onChange={(e) => update(key, +e.target.value)}
+      />
+    </Field>
+  );
+  const assignedMissing = eligibleIds.filter(
+    (id) => !teams.slice(0, teamCount).some((t) => t.playerIds.includes(id)),
+  ).length;
+  const teamsReady =
+    !teamCount ||
+    (eligibleIds.length >= teamCount &&
+      teams.slice(0, teamCount).every((t) => t.name.trim()) &&
+      (teamMode === "random" ||
+        (!assignedMissing &&
+          teams
+            .slice(0, teamCount)
+            .every((t) =>
+              t.playerIds.some((id) => eligibleIds.includes(id)),
+            ))));
+  const optionsReady = configSchema.safeParse(config).success;
+  const canStart =
+    !!eligibleIds.length &&
+    !!questionIds.length &&
+    !missingMedia &&
+    teamsReady &&
+    optionsReady;
+  const readyCount = questions.filter((q: any) =>
+    questionReady(gameId, config.mode, q),
+  ).length;
+  const usedCount = Math.min(config.rounds, questionIds.length);
   return (
-    <>
-      <Link className="back-link" to="/games">
-        <ChevronLeft size={15} /> Game library
-      </Link>
+    <div className="game-setup-workspace">
       <PageTitle
-        eyebrow="SET THE STAGE"
-        title={`Let’s play ${g.title}`}
-        description="A few details, then you’re ready to bring the room together."
+        title={`${g.title} setup`}
+        description={event?.name ?? "Quick play"}
       >
-        <Badge tone="purple">
-          {eventId
-            ? events?.find((e: any) => e.id === eventId)?.name
-            : "Quick play"}
-        </Badge>
+        <Button asChild variant="ghost">
+          <Link to="/games">
+            <ChevronLeft size={15} /> All games
+          </Link>
+        </Button>
+        <Button variant="outline" onClick={() => setDialog("guide")}>
+          <BookOpen size={16} /> How to play
+        </Button>
       </PageTitle>
-      <div className="configure-grid">
-        <div>
-          <section className="panel">
-            <div className="step-heading">
-              <span>1</span>
+      <nav className="setup-step-links" aria-label="Game setup steps">
+        <a href="#setup-players">
+          <span>1</span>Players & teams
+        </a>
+        <a href="#setup-questions">
+          <span>2</span>Questions
+        </a>
+        <a href="#setup-options">
+          <span>3</span>Game options
+        </a>
+      </nav>
+      <form
+        className="game-setup-layout"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canStart && !busy) void start();
+        }}
+      >
+        <fieldset disabled={busy} className="game-setup-sections">
+          <section className="panel setup-step-card" id="setup-players">
+            <header>
+              <span className="setup-step-number">1</span>
               <div>
-                <h2>Who’s playing?</h2>
-                <p>
-                  Players can decline without changing their permanent record.
-                </p>
+                <h2>Players & teams</h2>
+                <p>Choose who plays and how they compete.</p>
               </div>
-            </div>
-            <div className="section-heading">
-              <strong>
-                {ids.filter((id) => !excluded.includes(id)).length} included
-              </strong>
-              <div className="actions">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setIds(players?.items.map((p: any) => p.id) ?? []);
-                  }}
-                >
-                  Select all
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setIds([])}>
-                  Deselect all
-                </Button>
-              </div>
-            </div>
-            <div className="participant-grid">
-              {players?.items.map((p: any) => (
-                <div
-                  key={p.id}
-                  className={excluded.includes(p.id) ? "excluded" : ""}
-                >
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={ids.includes(p.id)}
-                      disabled={excluded.includes(p.id)}
-                      onChange={(e) =>
-                        setIds(
-                          e.target.checked
-                            ? [...ids, p.id]
-                            : ids.filter((id) => id !== p.id),
-                        )
-                      }
-                    />
-                    {p.displayName}
-                  </label>
-                  <button
-                    className="text-link"
-                    onClick={() =>
-                      setExcluded(
-                        excluded.includes(p.id)
-                          ? excluded.filter((id) => id !== p.id)
-                          : [...excluded, p.id],
-                      )
-                    }
-                  >
-                    {excluded.includes(p.id) ? "Include" : "Exclude"}
-                  </button>
+              <Badge tone={eligibleIds.length ? "mint" : "amber"}>
+                {eligibleIds.length} included
+              </Badge>
+            </header>
+            <div className="setup-step-body">
+              <div className="setup-player-summary">
+                <div>
+                  <UsersRound size={23} />
+                  <span>
+                    <strong>{eligibleIds.length} players ready</strong>
+                    <small>
+                      {event
+                        ? "From this event's roster"
+                        : "From your active player list"}
+                      {excluded.length ? ` · ${excluded.length} excluded` : ""}
+                    </small>
+                  </span>
                 </div>
-              ))}
-            </div>
-          </section>
-          <section className="panel">
-            <div className="step-heading">
-              <span>2</span>
-              <div>
-                <h2>Pick your sides</h2>
-                <p>Balanced random teams or accessible manual assignments.</p>
-              </div>
-            </div>
-            <div className="form-grid">
-              <Field label="Competition">
-                <select
-                  value={teamCount}
-                  onChange={(e) => {
-                    const n = +e.target.value;
-                    setTeamCount(n);
-                    setTeams(
-                      Array.from(
-                        { length: n },
-                        (_, i) =>
-                          teams[i] ?? {
-                            id: crypto.randomUUID(),
-                            name: `Team ${String.fromCharCode(65 + i)}`,
-                            color: ["#a78bfa", "#52c7a9", "#f0b85b", "#f38bb4"][
-                              i % 4
-                            ],
-                            playerIds: [],
-                          },
-                      ),
-                    );
-                  }}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDialog("players")}
+                  disabled={!availablePlayers.length}
                 >
-                  {g.id !== "family-feud" && (
-                    <option value="0">Individual players</option>
-                  )}
-                  {[2, 3, 4]
-                    .filter((n) => g.id !== "family-feud" || n === 2)
-                    .map((n) => (
-                      <option key={n} value={n}>
-                        {n} teams
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              {teamCount > 0 && (
-                <Field label="Assignment method">
-                  <select
-                    value={teamMode}
-                    onChange={(e) => setTeamMode(e.target.value)}
-                  >
-                    <option value="random">Random balanced teams</option>
-                    <option value="manual">Assign manually</option>
-                  </select>
-                </Field>
+                  Edit participants
+                </Button>
+              </div>
+              {!availablePlayers.length && (
+                <div className="setup-empty">
+                  <p>Add players before starting a game.</p>
+                  <Link className="text-link" to="/players">
+                    Open Players
+                  </Link>
+                </div>
               )}
-            </div>
-            {teamCount > 0 && (
-              <>
-                <Field label="Load saved team templates">
+              <div className="form-grid">
+                <Field label="Competition">
                   <select
-                    defaultValue=""
+                    value={teamCount}
                     onChange={(e) => {
-                      const t = templates?.find(
-                        (t: any) => t.id === e.target.value,
+                      const n = +e.target.value;
+                      setTeamCount(n);
+                      setTeams(
+                        Array.from(
+                          { length: n },
+                          (_, i) => teams[i] ?? newTeam(i),
+                        ),
                       );
-                      if (t)
-                        setTeams([
-                          ...teams.slice(0, -1),
-                          {
-                            id: crypto.randomUUID(),
-                            name: t.name,
-                            color: t.color,
-                            playerIds: t.members.map((m: any) => m.playerId),
-                          },
-                        ]);
                     }}
                   >
-                    <option value="">Choose template for last team</option>
-                    {templates?.map((t: any) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
+                    {gameId !== "family-feud" && (
+                      <option value="0">Individual players</option>
+                    )}
+                    {[2, 3, 4]
+                      .filter((n) => gameId !== "family-feud" || n === 2)
+                      .map((n) => (
+                        <option key={n} value={n}>
+                          {n} teams
+                        </option>
+                      ))}
                   </select>
                 </Field>
-                {teams.slice(0, teamCount).map((t, i) => (
-                  <div className="manual-team" key={t.id}>
-                    <div className="form-grid">
-                      <Field label="Team name">
+                {teamCount > 0 && (
+                  <Field label="Team assignment">
+                    <select
+                      value={teamMode}
+                      onChange={(e) => setTeamMode(e.target.value)}
+                    >
+                      <option value="random">Random balanced teams</option>
+                      <option value="manual">Assign manually</option>
+                    </select>
+                  </Field>
+                )}
+              </div>
+              {teamCount > 0 && (
+                <>
+                  <div className="setup-team-names">
+                    {teams.slice(0, teamCount).map((t, i) => (
+                      <Field key={t.id} label={`Team ${i + 1} name`}>
                         <input
+                          required
+                          maxLength={150}
                           value={t.name}
                           onChange={(e) =>
                             setTeams(
@@ -272,303 +417,304 @@ export function Configure() {
                           }
                         />
                       </Field>
-                      <Field label="Color">
-                        <input
-                          type="color"
-                          value={t.color}
-                          onChange={(e) =>
-                            setTeams(
-                              teams.map((v, j) =>
-                                i === j ? { ...v, color: e.target.value } : v,
-                              ),
-                            )
-                          }
-                        />
-                      </Field>
-                    </div>
-                    {teamMode === "manual" && (
-                      <div className="check-list">
-                        {players?.items
-                          .filter(
-                            (p: any) =>
-                              ids.includes(p.id) && !excluded.includes(p.id),
-                          )
-                          .map((p: any) => (
-                            <label key={p.id}>
-                              <input
-                                type="checkbox"
-                                checked={t.playerIds.includes(p.id)}
-                                onChange={(e) =>
-                                  setTeams(
-                                    teams.map((v, j) =>
-                                      j === i
-                                        ? {
-                                            ...v,
-                                            playerIds: e.target.checked
-                                              ? [...v.playerIds, p.id]
-                                              : v.playerIds.filter(
-                                                  (id: string) => id !== p.id,
-                                                ),
-                                          }
-                                        : {
-                                            ...v,
-                                            playerIds: v.playerIds.filter(
-                                              (id: string) => id !== p.id,
-                                            ),
-                                          },
-                                    ),
-                                  )
-                                }
-                              />
-                              {p.displayName}
-                            </label>
-                          ))}
-                      </div>
-                    )}
+                    ))}
                   </div>
-                ))}
-              </>
-            )}
+                  {teamMode === "random" ? (
+                    <p className="setup-supporting-text">
+                      Players will be divided into balanced teams when you
+                      start.
+                    </p>
+                  ) : (
+                    <div className="setup-manual-summary">
+                      <span>
+                        {assignedMissing
+                          ? `${assignedMissing} players need a team`
+                          : "All selected players have a team"}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDialog("teams")}
+                      >
+                        Assign players
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </section>
-          <section className="panel">
-            <div className="step-heading">
-              <span>3</span>
+          <section className="panel setup-step-card" id="setup-questions">
+            <header>
+              <span className="setup-step-number">2</span>
               <div>
-                <h2>Your question lineup</h2>
+                <h2>Questions</h2>
+                <p>Use a pack or choose your own selection.</p>
+              </div>
+              <Badge
+                tone={questionIds.length && !missingMedia ? "mint" : "amber"}
+              >
+                {questionIds.length} selected
+              </Badge>
+            </header>
+            <div className="setup-step-body">
+              <Field label="Question pack">
+                <select
+                  value={packId}
+                  onChange={(e) => {
+                    setPackId(e.target.value);
+                    const pack = packs?.find(
+                      (p: any) => p.id === e.target.value,
+                    );
+                    setQuestionIds(
+                      pack
+                        ? pack.items
+                            .filter((i: any) =>
+                              questions.some((q: any) => q.id === i.questionId),
+                            )
+                            .slice(0, 100)
+                            .map((i: any) => i.questionId)
+                        : questions
+                            .filter((q: any) =>
+                              questionReady(gameId, config.mode, q),
+                            )
+                            .slice(0, 100)
+                            .map((q: any) => q.id),
+                    );
+                  }}
+                >
+                  <option value="">Ready questions for this game</option>
+                  {packs
+                    ?.filter((p: any) =>
+                      p.items.some((i: any) => i.question.gameId === gameId),
+                    )
+                    .map((p: any) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <div className="setup-question-summary">
+                <span>
+                  <strong>{usedCount}</strong>{" "}
+                  {gameId === "pinoy-henyo"
+                    ? "words"
+                    : gameId === "sing-it-guess-it"
+                      ? "songs"
+                      : "questions"}{" "}
+                  will be used · {readyCount} ready in your library
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDialog("questions")}
+                  disabled={!questions.length}
+                >
+                  Choose questions
+                </Button>
+              </div>
+              {(!questionIds.length || missingMedia) && (
+                <div className="setup-readiness-note">
+                  <BookOpen size={18} />
+                  <div>
+                    <strong>
+                      {missingMedia
+                        ? "Some selected questions are not ready"
+                        : "Add playable questions to continue"}
+                    </strong>
+                    <p>
+                      {gameId === "sing-it-guess-it"
+                        ? "Songs need local audio, visible lyrics, missing lyrics and a cutoff time."
+                        : g.media
+                          ? "Add questions with a local recording for this game."
+                          : "Choose ready questions or add them in Game Resources."}
+                    </p>
+                  </div>
+                </div>
+              )}
+              <Link
+                className="text-link setup-resource-link"
+                to={`/resources?game=${gameId}`}
+                aria-label={`Manage questions for ${g.title}`}
+              >
+                Manage questions <ArrowUpRight size={13} />
+              </Link>
+            </div>
+          </section>
+          <section className="panel setup-step-card" id="setup-options">
+            <header>
+              <span className="setup-step-number">3</span>
+              <div>
+                <h2>Game options</h2>
                 <p>
-                  Questions are saved as session snapshots. No repeats within a
-                  session.
+                  Start with your saved defaults, then adjust what you need.
                 </p>
               </div>
-            </div>
-            <Field label="Question pack">
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  const pack = packs?.find((p: any) => p.id === e.target.value);
-                  setQuestionIds(
-                    pack
-                      ? pack.items
-                          .filter((i: any) => i.question.gameId === gameId)
-                          .map((i: any) => i.questionId)
-                      : (questions?.map((q: any) => q.id) ?? []),
-                  );
-                }}
-              >
-                <option value="">All questions for this game</option>
-                {packs
-                  ?.filter((p: any) =>
-                    p.items.some((i: any) => i.question.gameId === gameId),
-                  )
-                  .map((p: any) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            {error ? (
-              <ErrorBox error={error} />
-            ) : (
-              <div className="question-selection">
-                {questions?.map((q: any) => (
-                  <label key={q.id}>
-                    <input
-                      type="checkbox"
-                      checked={questionIds.includes(q.id)}
-                      onChange={(e) =>
-                        setQuestionIds(
-                          e.target.checked
-                            ? [...questionIds, q.id]
-                            : questionIds.filter((id) => id !== q.id),
-                        )
-                      }
-                    />
-                    <span>
-                      {q.text}
-                      <small>
-                        Private: {q.answers.map((a: any) => a.text).join(" · ")}
-                      </small>
-                    </span>
-                    <Badge tone={g.media && !q.media.length ? "amber" : "mint"}>
-                      {g.media && !q.media.length
-                        ? "Needs media"
-                        : `${q.points} pts`}
-                    </Badge>
-                  </label>
-                ))}
-              </div>
-            )}
-            <p className="muted">
-              {questionIds.length} selected · Up to {config.rounds} will be used
-            </p>
-          </section>
-        </div>
-        <aside className="configure-aside">
-          <GameArt gameId={g.id} />
-          <section className="panel">
-            <h2>Make it your game</h2>
-            <Field label="Game title">
-              <input
-                value={config.title ?? g.title}
-                onChange={(e) => update("title", e.target.value)}
-              />
-            </Field>
-            <Field label="Game mode">
-              <select
-                value={config.mode}
-                onChange={(e) => update("mode", e.target.value)}
-              >
-                {g.modes.map((m) => (
-                  <option key={m}>{m}</option>
-                ))}
-              </select>
-            </Field>
-            <div className="form-grid">
-              {[
-                ["timer", "Timer (seconds, 0 = off)"],
-                [
-                  "rounds",
-                  g.id === "flip-card-challenge"
-                    ? "Cards"
-                    : "Questions / rounds",
-                ],
-                ["points", "Default points"],
-                ["penalty", "Wrong answer penalty"],
-                ["multiplier", "Score multiplier"],
-                ...(g.id === "family-feud"
-                  ? [["maxStrikes", "Maximum strikes"]]
-                  : []),
-                ...(g.media ||
-                g.id === "sing-it-guess-it" ||
-                g.id === "guess-the-movie"
-                  ? [
-                      ["clipDuration", "Playback seconds"],
-                      ["volume", "Volume (0–1)"],
-                    ]
-                  : []),
-                ...(g.id === "flip-card-challenge"
-                  ? [["columns", "Grid columns"]]
-                  : []),
-              ].map(([key, label]) => (
-                <Field label={label} key={key}>
-                  <input
-                    type="number"
-                    min="0"
-                    step={key === "volume" ? ".1" : "1"}
-                    value={(config as any)[key]}
-                    onChange={(e) => update(key, +e.target.value)}
-                  />
+            </header>
+            <div className="setup-step-body">
+              {g.modes.length > 1 && (
+                <Field label="Game mode">
+                  <select
+                    value={config.mode}
+                    onChange={(e) => update("mode", e.target.value)}
+                  >
+                    {g.modes.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {modeLabel(mode)}
+                      </option>
+                    ))}
+                  </select>
                 </Field>
-              ))}
+              )}
+              <div className="form-grid">
+                {numberField(
+                  "rounds",
+                  gameId === "flip-card-challenge" ? "Cards" : "Rounds",
+                  1,
+                  100,
+                )}
+                {numberField("timer", "Timer (seconds, 0 = off)", 0, 7200)}
+              </div>
+              {gameId === "sing-it-guess-it" && (
+                <div className="form-grid">
+                  {numberField("lyricsPoints", "Points for correct lyrics")}
+                  {config.mode === "lyrics-and-title" &&
+                    numberField("titlePoints", "Points for correct song title")}
+                </div>
+              )}
+              {gameId === "flip-card-challenge" &&
+                numberField("points", "Points per correct answer")}
+              {gameId === "pinoy-henyo" && (
+                <label className="toggle-row">
+                  <span>Show secret word on projection</span>
+                  <input
+                    type="checkbox"
+                    checked={config.henyoShowWord}
+                    onChange={(e) => update("henyoShowWord", e.target.checked)}
+                  />
+                </label>
+              )}
+              {gameId === "family-feud" && (
+                <p className="setup-supporting-text">
+                  {config.maxStrikes} strikes per round · Stealing{" "}
+                  {config.allowSteal ? "enabled" : "disabled"}
+                </p>
+              )}
+              <SetupAdvanced
+                gameId={gameId}
+                config={config}
+                update={update}
+                numberField={numberField}
+                media={media ?? []}
+              />
             </div>
-            <Field label="Projection theme">
-              <select
-                value={config.theme}
-                onChange={(e) => update("theme", e.target.value)}
-              >
-                <option value="classic">Game signature</option>
-                <option value="christmas">Christmas</option>
-              </select>
-            </Field>
-            <Field label="When the timer expires">
-              <select
-                value={config.expirationAction}
-                onChange={(e) => update("expirationAction", e.target.value)}
-              >
-                <option value="manual">Wait for the host</option>
-                <option value="pause">Pause the game</option>
-                <option value="reveal">Reveal the answer</option>
-              </select>
-            </Field>
-            <Field label="Background music (optional)">
-              <select
-                value={config.backgroundMusicId ?? ""}
-                onChange={(e) =>
-                  update("backgroundMusicId", e.target.value || null)
-                }
-              >
-                <option value="">No background music</option>
-                {media
-                  ?.filter(
-                    (m: any) => m.mime.startsWith("audio") && !m.archived,
-                  )
-                  .map((m: any) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            <Field label="Background volume">
-              <input
-                type="number"
-                min="0"
-                max="1"
-                step=".05"
-                value={config.backgroundVolume}
-                onChange={(e) => update("backgroundVolume", +e.target.value)}
-              />
-            </Field>
-            <label className="toggle-row">
-              <span>Use per-question points</span>
-              <input
-                type="checkbox"
-                checked={config.useQuestionPoints}
-                onChange={(e) => update("useQuestionPoints", e.target.checked)}
-              />
-            </label>
-            <label className="toggle-row">
-              <span>Shuffle questions</span>
-              <input
-                type="checkbox"
-                checked={config.randomize}
-                onChange={(e) => update("randomize", e.target.checked)}
-              />
-            </label>
-            <label className="toggle-row">
-              <span>Sound effects</span>
-              <input
-                type="checkbox"
-                checked={config.sound}
-                onChange={(e) => update("sound", e.target.checked)}
-              />
-            </label>
-            <Button
-              className="full-width"
-              disabled={busy || !questionIds.length || !ids.length}
-              onClick={async () => {
-                setBusy(true);
-                await act(async () => {
-                  const parsed = configSchema.parse(config);
-                  const s = await send("/sessions", {
-                    gameId,
-                    config: parsed,
-                    playerIds: ids,
-                    excludedIds: excluded,
-                    questionIds,
-                    eventId,
-                    randomTeams: teamMode === "random" ? teamCount : 0,
-                    teams:
-                      teamCount > 0 && teamMode === "manual"
-                        ? teams.slice(0, teamCount)
-                        : [],
-                  });
-                  navigate(`/play/${s.id}`);
-                }, "Session created — ready to play");
-                setBusy(false);
-              }}
-            >
-              <Play size={16} />
-              {busy ? "Preparing session…" : "Create game session"}
-            </Button>
-            <p className="secure-note">
-              <ShieldCheck size={14} /> Private answers stay on your host
-              screen.
-            </p>
           </section>
+        </fieldset>
+        <aside className="panel setup-launch-panel">
+          <div className="setup-launch-title">
+            <Gamepad2 size={25} style={{ color: g.color }} />
+            <div>
+              <h2>Ready to play?</h2>
+              <p>{g.title}</p>
+            </div>
+          </div>
+          <ul className="setup-ready-checks">
+            {[
+              {
+                ok: !!eligibleIds.length,
+                title: `${eligibleIds.length} players included`,
+                text: eligibleIds.length
+                  ? teamCount
+                    ? `${teamCount} ${teamMode === "random" ? "balanced" : "manual"} teams`
+                    : "Individual players"
+                  : "Choose at least one player.",
+              },
+              {
+                ok: !!questionIds.length && !missingMedia,
+                title: `${usedCount} playable questions`,
+                text: !questionIds.length
+                  ? "Add or select ready questions."
+                  : missingMedia
+                    ? "Review the questions marked not ready."
+                    : "Your question selection is ready.",
+              },
+              {
+                ok: teamsReady && optionsReady,
+                title: "Game options",
+                text: !teamsReady
+                  ? "Assign every player and fill each team."
+                  : !optionsReady
+                    ? "Check the option values below."
+                    : `${config.rounds} ${gameId === "flip-card-challenge" ? "cards" : "rounds"} · ${config.timer ? `${config.timer}s timer` : "No timer"}`,
+              },
+            ].map((check) => (
+              <li key={check.title} className={check.ok ? "ready" : ""}>
+                {check.ok ? <CheckCircle2 size={18} /> : <Circle size={18} />}
+                <div>
+                  <strong>{check.title}</strong>
+                  <small>{check.text}</small>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {issue && (
+            <p role="alert" className="error-text">
+              {issue}
+            </p>
+          )}
+          <Button
+            type="submit"
+            className="full-width"
+            disabled={busy || !canStart}
+          >
+            <Play size={17} />
+            {busy ? "Starting…" : "Start game"}
+          </Button>
+          <p className="setup-launch-hint">
+            The host controls open as soon as the game starts.
+          </p>
         </aside>
-      </div>
-    </>
+      </form>
+      {dialog === "players" && (
+        <SetupPlayers
+          players={availablePlayers}
+          ids={ids}
+          onChange={setIds}
+          excluded={excluded}
+          onExclude={setExcluded}
+          lockedExcluded={
+            event?.players
+              .filter((p: any) => p.excluded)
+              .map((p: any) => p.playerId) ?? []
+          }
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "questions" && (
+        <SetupQuestions
+          questions={questions}
+          ids={questionIds}
+          onChange={setQuestionIds}
+          isReady={(q) => questionReady(gameId, config.mode, q)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "teams" && (
+        <SetupTeams
+          teams={teams.slice(0, teamCount)}
+          setTeams={setTeams}
+          players={availablePlayers}
+          eligibleIds={eligibleIds}
+          templates={templates ?? []}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "guide" && (
+        <GameGuide gameId={gameId} onClose={() => setDialog(null)} />
+      )}
+    </div>
   );
 }
